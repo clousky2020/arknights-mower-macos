@@ -444,6 +444,9 @@ class BaseSolver:
 
     RETURN_BUTTON_SCOPE = ((0, 0), (270, 120))
     CLOSE_BUTTON_SCOPE = ((1800, 0), (1920, 130))
+    # 明日方舟绝大多数界面左上角都是退出/返回，肉鸽等界面用自绘图标而不是
+    # 通用返回模板，模板匹配不到时按这个位置兜底。
+    RETURN_FALLBACK_POINT = (62, 45)
 
     def tap_return_button(self) -> None:
         """Tap the on-screen exit on backends that inject touches only."""
@@ -454,6 +457,16 @@ class BaseSolver:
         ):
             if self.tap_element(res, scope=scope, judge=False):
                 return
+        # 未知场景下返回键会变成空操作，场景恢复会一路走到"连续返回无效、
+        # 退出游戏重进"（MAA 肉鸽中断后就卡在这条路上）。先关确认弹窗，
+        # 再按左上角退出位兜底，让 back() 至少能推进画面。
+        if self.scene() == Scene.UNKNOWN:
+            if self.tap_element("double_confirm/main", judge=False):
+                logger.info("未匹配到返回按钮模板，已点击退出确认")
+                return
+            logger.info("未匹配到返回按钮模板，按左上角退出位兜底")
+            self.device.tap(self.RETURN_FALLBACK_POINT)
+            return
         logger.warning("未找到返回按钮")
 
     def scene(self) -> int:
