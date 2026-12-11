@@ -4445,7 +4445,8 @@ class TestRoomListAtEnd(unittest.TestCase):
         column = np.full(1080, 40, dtype=np.uint8)
         column[edge_row] = edge_high
         column[edge_row + 1] = edge_low
-        column[point_row] = point_value
+        # 端点取 5 行中位数，测试同样铺满这段窗口，避免只改一行时被中位数忽略。
+        column[point_row - 2 : point_row + 3] = point_value
         return column
 
     def test_top_end_accepts_a_transition_row(self):
@@ -4463,6 +4464,17 @@ class TestRoomListAtEnd(unittest.TestCase):
         column = self.column_with(531, 178, 47, 925, 49)
 
         self.assertTrue(self.solver_with(column)._room_list_at_end(True))
+
+    def test_end_tolerates_compressed_card_bottom(self):
+        # 实机满员帧的卡片底部实测 49~51，压缩后抬到 60 上下仍应算作端点。
+        column = self.column_with(531, 178, 47, 925, 63)
+
+        self.assertTrue(self.solver_with(column)._room_list_at_end(True))
+
+    def test_bright_card_bottom_is_not_an_end(self):
+        column = self.column_with(531, 178, 47, 925, 150)
+
+        self.assertFalse(self.solver_with(column)._room_list_at_end(True))
 
     def test_uniform_column_is_not_an_end(self):
         column = np.full(1080, 40, dtype=np.uint8)

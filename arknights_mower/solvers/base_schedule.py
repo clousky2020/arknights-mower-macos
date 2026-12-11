@@ -20404,18 +20404,33 @@ class BaseSchedulerSolver(
         self.reset_room_time(room)
         raise Exception("未成功进入房间")
 
-    def _room_list_at_end(self, bottom):
-        point = (1800, 925 if bottom else 138)
+    def _room_list_end_evidence(self, bottom):
+        """名单端点的实测证据：(端点灰度中位数, 卡片边界最大亮度差)。
+
+        端点取小窗口中位数而不是单点：卡片底部的暗色渐变随干员头像、姓名
+        长度和计时栏文字变化，实机满员帧在 (1800, 925) 实测 49~51，而判据
+        要求 <=51，余量为零。重采样和 JPEG 压缩把它抬到 52~70 就会一直判
+        不出端点，滑满六次后报错。纵向容差同时吸收重采样造成的行偏移。
+        """
+        point_y = 925 if bottom else 138
         card_top = 532 if bottom else 344
-        # 卡片上边界在不同后端上相差一行抗锯齿过渡，判亮度骤降而不是固定灰度值。
-        edge = any(
-            self.get_color((1800, card_top - 1 + dy))[0] >= 140
-            and self.get_color((1800, card_top - 1 + dy))[0]
-            - self.get_color((1800, card_top + dy))[0]
-            >= 100
-            for dy in range(4)
+        samples = sorted(
+            int(self.get_color((1800, y))[0]) for y in range(point_y - 2, point_y + 3)
         )
-        return self.get_color(point)[0] <= 51 and edge
+        dark = samples[len(samples) // 2]
+        # 卡片上边界在不同后端上相差一行抗锯齿过渡，判亮度骤降而不是固定灰度值。
+        # get_color 返回 uint8，先转 int 再相减，否则暗到亮会回绕成正数。
+        edge = 0
+        for dy in range(4):
+            above = int(self.get_color((1800, card_top - 1 + dy))[0])
+            below = int(self.get_color((1800, card_top + dy))[0])
+            if above >= 140:
+                edge = max(edge, above - below)
+        return dark, edge
+
+    def _room_list_at_end(self, bottom):
+        dark, edge = self._room_list_end_evidence(bottom)
+        return dark <= 70 and edge >= 100
 
     def _require_room_list(self):
         if config.stop_mower.is_set():
@@ -20501,7 +20516,11 @@ class BaseSchedulerSolver(
             self.recog.update()
             swipes += 1
             retry_at = monotonic() + 1
-        raise RecognizeError("房间名单滚动六次仍未到达边界，返回房间重试")
+        dark, edge = self._room_list_end_evidence(bottom)
+        raise RecognizeError(
+            "房间名单滚动六次仍未到达边界，返回房间重试"
+            f"（bottom={bottom} 端点灰度={dark} 边界差={edge}）"
+        )
 
     def _require_training_detail(self):
         if self.train_scene() != Scene.INFRA_DETAILS or self.detect_room() != "train":
@@ -26831,17 +26850,14 @@ class BaseSchedulerSolver(
                 # MAA 结束时画面停在任务内部（肉鸽结算页等）。下一个任务
                 # 若从这里冷启动，恢复 5 次返回 + 退出重进约 2 分钟，恰好
                 # 吞掉紧跟其后的跑单订单窗口（12:12 与 13:23 两次漏单同因）。
-                if (
-                    selected_long == "rogue"
-                    and maa_task_started
-                    and not large_task_interrupted
-                    and not manual
-                ):
+                # 被截止时间中断时画面停在肉鸽招募组合等更靠内的界面，
+                # 下一次任务会从那里冷启动，同样需要先回首页。
+                if selected_long == "rogue" and maa_task_started and not manual:
                     from arknights_mower.utils.device.io_budget import (
                         device_io_budget,
                     )
 
-                    with device_io_budget(lambda: 90):
+                    with device_io_budget(lambda: 45 if large_task_interrupted else 90):
                         self.recog.reset_after_external_control()
                         self.back_to_index()
 
