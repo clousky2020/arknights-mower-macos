@@ -235,6 +235,28 @@ class TestFrames:
                 device.capture_frame()
         restart.assert_called_once_with()
 
+    def test_a_refused_connection_is_not_counted_as_silence(self):
+        """端口拒绝说明服务没起来，该交给 launch 处理，不是沉默。"""
+        playcover_device._SILENT_FRAMES.clear()
+        device = PlayCoverDevice("127.0.0.1:1")
+
+        class Refusing:
+            connected = False
+
+            def connect(self):
+                raise PlayToolsError(
+                    "无法连接 127.0.0.1:1：[Errno 61] Connection refused"
+                )
+
+            def close(self):
+                pass
+
+        device._client = Refusing()
+        for _ in range(playcover_device.SERVICE_SILENCE_LIMIT + 1):
+            with pytest.raises(DeviceUnavailable):
+                device.capture_frame()
+        assert playcover_device._SILENT_FRAMES == {}
+
     def test_one_good_frame_clears_the_silence_count(self):
         playcover_device._SILENT_FRAMES.clear()
         device, client = build_device()

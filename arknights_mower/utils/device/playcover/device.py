@@ -275,12 +275,14 @@ class PlayCoverDevice:
 
     def capture_frame(self) -> np.ndarray:
         """Return one standard 1920x1080 RGB frame."""
-        self._ensure_connected()
         try:
+            self._ensure_connected()
             with self._service_errors():
                 raw = self._client.screencap()
-        except DeviceUnavailable:
-            self._note_silent_service()
+        except DeviceUnavailable as exc:
+            # 连接阶段也要算：服务半死时握手照样成功，卡住的是随后的读帧。
+            if _is_silent_failure(exc):
+                self._note_silent_service()
             raise
         _SILENT_FRAMES.pop(self.address, None)
         frame = geometry.crop_and_resize(raw, self.content_rect)
@@ -550,6 +552,12 @@ class PlayCoverDevice:
         finally:
             self._client.close()
         _quit_game()
+
+
+def _is_silent_failure(exc: Exception) -> bool:
+    """Whether the service took the connection but never answered."""
+    message = str(exc).lower()
+    return "超时" in message or "timeout" in message
 
 
 def _is_connection_refused(exc: Exception) -> bool:
