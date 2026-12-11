@@ -45,6 +45,9 @@ GAME_QUIT_TIMEOUT = 30.0
 #: 退出请求无效（游戏卡在后台、锁屏界面时 ``quit`` 常常没反应）后，先 SIGTERM
 #: 再 SIGKILL 的等待时间。留一个卡死的进程只会让下一次 launch 拿不到端口。
 GAME_FORCE_KILL_GRACE = 10.0
+#: 服务连着但连续这么多次给不出画面，就当作已经卡死。PlayTools 的监听还在、
+#: 握手也正常，只是不再应答截图：重连多少次都是同一个结果，只能结束进程重开。
+SERVICE_SILENCE_LIMIT = 3
 
 
 class DeviceUnavailable(ConnectionError):
@@ -80,6 +83,7 @@ class PlayCoverDevice:
         self.force_input_tap = False
         self.session_control = None
         self._device_id = address
+        self._silent_frames = 0
 
     # -- identification ----------------------------------------------------
 
@@ -270,11 +274,45 @@ class PlayCoverDevice:
     def capture_frame(self) -> np.ndarray:
         """Return one standard 1920x1080 RGB frame."""
         self._ensure_connected()
-        with self._service_errors():
-            raw = self._client.screencap()
+        try:
+            with self._service_errors():
+                raw = self._client.screencap()
+        except DeviceUnavailable:
+            self._note_silent_service()
+            raise
+        self._silent_frames = 0
         frame = geometry.crop_and_resize(raw, self.content_rect)
         geometry.assert_standard_frame(frame)
         return frame
+
+    def _note_silent_service(self) -> None:
+        """Restart a game whose service keeps accepting but never answers."""
+        self._silent_frames += 1
+        if self._silent_frames < SERVICE_SILENCE_LIMIT:
+            return
+        self._silent_frames = 0
+        logger.warning(
+            "服务连续 %d 次连接成功却给不出画面，结束游戏后重开",
+            SERVICE_SILENCE_LIMIT,
+        )
+        self._restart_silent_service()
+
+    def _restart_silent_service(self) -> None:
+        """Close the game behind a mute service and open it again.
+
+        ``launch`` cannot help here: the endpoint accepts connections, so it
+        would decide the service is alive and return. The process has to go.
+        """
+        self._client.close()
+        _quit_game()
+        if not _wait_for_game_exit(GAME_QUIT_TIMEOUT) and not _force_quit_game():
+            logger.warning("结束游戏失败，下次截图再试")
+            return
+        _open_game()
+        try:
+            self.launch()
+        except (DeviceUnavailable, PlayToolsError, OSError) as exc:
+            logger.warning("重开游戏后服务仍未就绪：%s", exc)
 
     def standard_frame(self) -> np.ndarray:
         return self.capture_frame()

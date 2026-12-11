@@ -218,6 +218,43 @@ class TestFrames:
         assert client.connected is False
         assert device.connected is False
 
+    def test_a_mute_service_is_restarted_after_repeated_failures(self):
+        """连着但不给画面，重连多少次都一样，只能结束进程重开。"""
+        device, client = build_device()
+        device.connect()
+
+        def timeout():
+            raise PlayToolsError("读取 4 字节超时，已收到 0 字节")
+
+        client.screencap = timeout
+        restart = Mock()
+        device._restart_silent_service = restart
+        for _ in range(playcover_device.SERVICE_SILENCE_LIMIT):
+            with pytest.raises(DeviceUnavailable):
+                device.capture_frame()
+        restart.assert_called_once_with()
+
+    def test_one_good_frame_clears_the_silence_count(self):
+        device, client = build_device()
+        device.connect()
+
+        def timeout():
+            raise PlayToolsError("读取 4 字节超时，已收到 0 字节")
+
+        frames = [timeout] * (playcover_device.SERVICE_SILENCE_LIMIT - 1)
+        restart = Mock()
+        device._restart_silent_service = restart
+        for raise_frame in frames:
+            client.screencap = raise_frame
+            with pytest.raises(DeviceUnavailable):
+                device.capture_frame()
+        client.screencap = lambda: np.zeros((1440, 2560, 4), dtype=np.uint8)
+        device.capture_frame()
+        client.screencap = timeout
+        with pytest.raises(DeviceUnavailable):
+            device.capture_frame()
+        restart.assert_not_called()
+
     def test_standard_frame_and_capture_agree_on_the_same_input(self):
         device, client = build_device()
 
