@@ -204,6 +204,20 @@ class TestFrames:
         assert frame.shape == (STANDARD_FRAME_HEIGHT, STANDARD_FRAME_WIDTH, 3)
         assert frame.mean() == pytest.approx(200, abs=2)
 
+    def test_a_frame_that_times_out_drops_the_dead_connection(self):
+        """对端不应答时 socket 还连着，恢复逻辑会以为服务还在。"""
+        device, client = build_device()
+        device.connect()
+
+        def timeout():
+            raise PlayToolsError("读取 4 字节超时，已收到 0 字节")
+
+        client.screencap = timeout
+        with pytest.raises(DeviceUnavailable):
+            device.capture_frame()
+        assert client.connected is False
+        assert device.connected is False
+
     def test_standard_frame_and_capture_agree_on_the_same_input(self):
         device, client = build_device()
 

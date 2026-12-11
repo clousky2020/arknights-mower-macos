@@ -158,6 +158,10 @@ class PlayCoverDevice:
         try:
             yield
         except (PlayToolsError, ProtocolError) as exc:
+            # 对端停止应答（读超时）时 socket 仍然算"已连接"，恢复逻辑会以为
+            # 服务还活着，于是每次调用都卡在同一条死连接上重试，永远走不到
+            # 关闭重开。协议层一失败就断开，让下一次调用重新连接。
+            self._client.close()
             raise DeviceUnavailable(str(exc)) from exc
 
     def close(self) -> None:
