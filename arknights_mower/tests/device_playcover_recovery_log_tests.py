@@ -116,3 +116,28 @@ def test_a_game_that_will_not_open_reports_why(caplog, monkeypatch):
     assert len(warnings) == 1
     assert "启动游戏失败" in warnings[0]
     assert "Unable to find application" in warnings[0]
+
+
+def test_a_refused_port_stops_waiting_after_the_grace(caplog):
+    """refused 说明没有进程在监听，不必等满整个启动预算。"""
+    caplog.set_level(logging.DEBUG, logger=playcover_device.logger.name)
+    device, client = build(["无法连接 127.0.0.1:1717：[Errno 61] Connection refused"])
+
+    assert device._connect_within(120, refused_grace=5) is False
+
+    warnings = lines(caplog, logging.WARNING)
+    assert any("端口持续拒绝连接" in line for line in warnings)
+    assert client.connects <= 7
+
+
+def test_a_zombie_service_still_uses_the_full_budget(caplog):
+    """连接成功但不回帧的服务不是 refused，不能被提前判死。"""
+    caplog.set_level(logging.DEBUG, logger=playcover_device.logger.name)
+    device, client = build(["读取帧超时"])
+
+    assert device._connect_within(10, refused_grace=5) is False
+
+    assert client.connects >= 10
+    warnings = lines(caplog, logging.WARNING)
+    assert any("始终未应答" in line for line in warnings)
+    assert not any("端口持续拒绝连接" in line for line in warnings)

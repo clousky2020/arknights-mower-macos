@@ -34,10 +34,17 @@ from arknights_mower.utils.log import logger
 DEFAULT_LAUNCH_TIMEOUT = 120.0
 #: Poll interval while waiting for the service to come up.
 LAUNCH_POLL_SECONDS = 1.0
+#: 恢复已有游戏进程时，端口持续拒绝连接多久就判定服务已死。进程还在但端口
+#: 一直 refused，说明 PlayTools 服务没起来；等满 launch_timeout（120s）只是
+#: 把两分钟浪费在一个已经死掉的服务上。游戏冷启动到第一帧通常远小于此值。
+REFUSED_CONNECT_GRACE = 45.0
 #: Bundle identifier PlayTools reports and PlayCover launches.
 GAME_BUNDLE_ID = "com.hypergryph.arknights"
 #: How long ``launch`` waits for a closed game to leave the process table.
 GAME_QUIT_TIMEOUT = 30.0
+#: 退出请求无效（游戏卡在后台、锁屏界面时 ``quit`` 常常没反应）后，先 SIGTERM
+#: 再 SIGKILL 的等待时间。留一个卡死的进程只会让下一次 launch 拿不到端口。
+GAME_FORCE_KILL_GRACE = 10.0
 
 
 class DeviceUnavailable(ConnectionError):
@@ -364,13 +371,21 @@ class PlayCoverDevice:
             "仍在运行" if running else "未运行",
             " ".join(_game_pids()) or "无",
         )
-        if running and not self._connect_within(self.launch_timeout):
+        if running and not self._connect_within(
+            self.launch_timeout, refused_grace=REFUSED_CONNECT_GRACE
+        ):
             logger.info("游戏进程仍在但服务无应答，重新启动游戏")
             _quit_game()
             if not _wait_for_game_exit(GAME_QUIT_TIMEOUT):
-                raise DeviceUnavailable(
-                    f"关闭游戏后 {GAME_QUIT_TIMEOUT:.0f}s 内进程仍在运行"
+                logger.warning(
+                    "关闭游戏后 %.0fs 内进程仍在运行，强制结束",
+                    GAME_QUIT_TIMEOUT,
                 )
+                if not _force_quit_game():
+                    raise DeviceUnavailable(
+                        f"关闭游戏后 {GAME_QUIT_TIMEOUT:.0f}s 内进程仍在运行，"
+                        "强制结束后仍未退出"
+                    )
             logger.info("游戏进程已退出，重新打开游戏")
         if not _game_running():
             _open_game()
@@ -402,14 +417,21 @@ class PlayCoverDevice:
             f"启动后 {self.launch_timeout:.0f}s 内未能连接 {self.address}"
         )
 
-    def _connect_within(self, timeout: float) -> bool:
+    def _connect_within(
+        self, timeout: float, *, refused_grace: float | None = None
+    ) -> bool:
         """Connect and prove the service answers, within ``timeout`` seconds.
 
         The handshake alone does not prove health: a zombie service still
         accepts connections but never returns a frame. ``screencap`` is the
         cheapest round trip that exercises the answering side.
+
+        ``refused_grace`` caps how long a port that keeps refusing connections
+        is waited on: refused means nothing is listening, so a running game
+        whose service died can be restarted instead of burning the full budget.
         """
         deadline = time.monotonic() + timeout
+        refused_deadline = None
         attempt = 0
         previous = ""
         while True:
@@ -425,7 +447,17 @@ class PlayCoverDevice:
                     "连接", attempt, deadline, exc, previous
                 )
                 self._client.close()
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if refused_grace is not None and _is_connection_refused(exc):
+                    if refused_deadline is None:
+                        refused_deadline = now + refused_grace
+                    elif now >= refused_deadline:
+                        logger.warning(
+                            "端口持续拒绝连接 %.0f 秒，判定 PlayTools 服务未启动",
+                            refused_grace,
+                        )
+                        return False
+                if now >= deadline:
                     logger.warning(
                         "服务在 %.0f 秒内始终未应答，共尝试 %d 次，最后一次错误：%s",
                         timeout,
@@ -475,6 +507,16 @@ class PlayCoverDevice:
         _quit_game()
 
 
+def _is_connection_refused(exc: Exception) -> bool:
+    """Whether the port itself refused the connection (nothing listening)."""
+    message = str(exc).lower()
+    return (
+        "connection refused" in message
+        or "errno 61" in message
+        or "拒绝连接" in message
+    )
+
+
 def _game_pids() -> list[str]:
     """Every process id matching the game, oldest first."""
     try:
@@ -505,6 +547,37 @@ def _wait_for_game_exit(timeout: float) -> bool:
         if not _game_running():
             return True
         time.sleep(LAUNCH_POLL_SECONDS)
+    return not _game_running()
+
+
+def _force_quit_game() -> bool:
+    """End the game even when it ignores the quit request.
+
+    A process that keeps the window but never serves the port blocks every
+    later ``launch``; SIGTERM then SIGKILL is the only way left. Returns
+    whether the process table is clear afterwards.
+    """
+    for signal_name, grace in (
+        ("-TERM", GAME_FORCE_KILL_GRACE),
+        ("-KILL", GAME_FORCE_KILL_GRACE),
+    ):
+        pids = _game_pids()
+        if not pids:
+            return True
+        for pid in pids:
+            try:
+                subprocess.run(
+                    ["kill", signal_name, pid],
+                    check=False,
+                    timeout=10,
+                    capture_output=True,
+                    text=True,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning("结束游戏进程 %s 失败: %s", pid, exc)
+        if _wait_for_game_exit(grace):
+            logger.info("已强制结束游戏进程（%s）", signal_name.lstrip("-"))
+            return True
     return not _game_running()
 
 

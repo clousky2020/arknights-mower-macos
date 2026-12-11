@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, Mock
 import numpy as np
 import pytest
 
+from arknights_mower.utils.device.playcover import device as playcover_device
 from arknights_mower.utils.device.playcover import geometry
 from arknights_mower.utils.device.playcover.client import PlayToolsError
 from arknights_mower.utils.device.playcover.device import (
@@ -402,9 +403,59 @@ class TestConnectionLifecycle:
             lambda: next(running, False),
         )
         device, _ = build_device()
-        device._connect_within = lambda timeout: False
+        device._connect_within = lambda timeout, **kwargs: False
         device.launch()
         assert order == ["quit", "open"]
+
+    def test_launch_force_kills_a_game_that_ignores_the_quit(self, monkeypatch):
+        """A stuck window never frees the port, so quit is not the last word."""
+        force_quit = MagicMock(return_value=True)
+        running = iter([True, False])
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._quit_game", MagicMock()
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._open_game", MagicMock()
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._force_quit_game", force_quit
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._wait_for_game_exit",
+            lambda timeout: False,
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._game_running",
+            lambda: next(running, False),
+        )
+        device, client = build_device()
+        device._connect_within = lambda timeout, **kwargs: False
+        device.launch()
+        force_quit.assert_called_once_with()
+        assert client.connects == 1
+
+    def test_force_quit_escalates_to_sigkill(self, monkeypatch):
+        """SIGTERM is polite; a process that survives it gets SIGKILL."""
+        signals = []
+        waits = iter([False, True])
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._game_pids",
+            lambda: ["4321"],
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._wait_for_game_exit",
+            lambda timeout: next(waits, True),
+        )
+
+        def record(command, **kwargs):
+            signals.append(command)
+            return MagicMock(returncode=0)
+
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device.subprocess.run", record
+        )
+        assert playcover_device._force_quit_game() is True
+        assert signals == [["kill", "-TERM", "4321"], ["kill", "-KILL", "4321"]]
 
     def test_launch_opens_a_game_that_is_not_running(self, monkeypatch):
         open_game = MagicMock()
