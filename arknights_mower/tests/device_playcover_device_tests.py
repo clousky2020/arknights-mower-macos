@@ -220,6 +220,7 @@ class TestFrames:
 
     def test_a_mute_service_is_restarted_after_repeated_failures(self):
         """连着但不给画面，重连多少次都一样，只能结束进程重开。"""
+        playcover_device._SILENT_FRAMES.clear()
         device, client = build_device()
         device.connect()
 
@@ -235,6 +236,7 @@ class TestFrames:
         restart.assert_called_once_with()
 
     def test_one_good_frame_clears_the_silence_count(self):
+        playcover_device._SILENT_FRAMES.clear()
         device, client = build_device()
         device.connect()
 

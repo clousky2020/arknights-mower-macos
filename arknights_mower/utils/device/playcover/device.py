@@ -48,6 +48,9 @@ GAME_FORCE_KILL_GRACE = 10.0
 #: 服务连着但连续这么多次给不出画面，就当作已经卡死。PlayTools 的监听还在、
 #: 握手也正常，只是不再应答截图：重连多少次都是同一个结果，只能结束进程重开。
 SERVICE_SILENCE_LIMIT = 3
+#: 沉默次数按地址记在模块级：每个任务都会新建 device 实例，记在实例上永远
+#: 攒不到阈值，卡死的服务就这么一轮轮空转下去。
+_SILENT_FRAMES: dict[str, int] = {}
 
 
 class DeviceUnavailable(ConnectionError):
@@ -83,7 +86,6 @@ class PlayCoverDevice:
         self.force_input_tap = False
         self.session_control = None
         self._device_id = address
-        self._silent_frames = 0
 
     # -- identification ----------------------------------------------------
 
@@ -280,17 +282,18 @@ class PlayCoverDevice:
         except DeviceUnavailable:
             self._note_silent_service()
             raise
-        self._silent_frames = 0
+        _SILENT_FRAMES.pop(self.address, None)
         frame = geometry.crop_and_resize(raw, self.content_rect)
         geometry.assert_standard_frame(frame)
         return frame
 
     def _note_silent_service(self) -> None:
         """Restart a game whose service keeps accepting but never answers."""
-        self._silent_frames += 1
-        if self._silent_frames < SERVICE_SILENCE_LIMIT:
+        count = _SILENT_FRAMES.get(self.address, 0) + 1
+        if count < SERVICE_SILENCE_LIMIT:
+            _SILENT_FRAMES[self.address] = count
             return
-        self._silent_frames = 0
+        _SILENT_FRAMES[self.address] = 0
         logger.warning(
             "服务连续 %d 次连接成功却给不出画面，结束游戏后重开",
             SERVICE_SILENCE_LIMIT,
