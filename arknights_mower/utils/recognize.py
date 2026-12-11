@@ -376,11 +376,14 @@ class Recognizer:
         elif self.find("recruiting_instructions"):
             self.scene = Scene.RECRUIT_TAGS
         elif self.find("credit_shop_countdown"):
+            # (1530, 870) 的橙黄色曾经被判成「信用商店不可用」并返回 UNKNOWN，
+            # 但导航层对 UNKNOWN 只会 back：实测会退到基建、再从导航栏进店、
+            # 再次 UNKNOWN，来回滚动六次后放弃并退出游戏重进。场景照旧认作
+            # 信用商店，余额和售罄交给购物流程自己判断，读不到就报流程未完成。
             hsv = cv2.cvtColor(self.img, cv2.COLOR_RGB2HSV)
             if 9 < hsv[870][1530][0] < 19:
-                self.scene = Scene.UNKNOWN
-            else:
-                self.scene = Scene.SHOP_CREDIT
+                logger.debug("信用商店 (1530, 870) 为橙黄色，仍按信用商店处理")
+            self.scene = Scene.SHOP_CREDIT
         elif self.find("shop_credit_2"):
             self.scene = Scene.SHOP_OTHERS
         elif self.find("shop_cart"):

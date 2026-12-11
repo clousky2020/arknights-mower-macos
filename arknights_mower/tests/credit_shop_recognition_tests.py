@@ -1,5 +1,6 @@
 """信用商店保留未完成的识别，未知数字不参与购买或信用缺口计算。"""
 
+from datetime import datetime
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from arknights_mower.solvers import clue_credit
 from arknights_mower.solvers import shop as shop_module
 from arknights_mower.solvers.shop import CreditShop, CreditShopIncomplete
 from arknights_mower.utils import config
+from arknights_mower.utils import recognize as recognize_module
 from arknights_mower.utils.config.conf import Conf
 from arknights_mower.utils.scene import Scene
 
@@ -349,3 +351,22 @@ def test_on_demand_caller_does_not_collect_board_credit_for_unknown_readings(
     caller._visit_clue_message_board.assert_not_called()
     caller.scene_graph_navigation.assert_not_called()
     assert not config.stop_mower.is_set()
+
+
+def test_orange_pixel_in_credit_shop_keeps_the_scene():
+    """(1530, 870) 的橙黄色不再把信用商店判成未知场景。
+
+    判成 UNKNOWN 后导航层只会 back：实测会退到基建、再从导航栏进店、
+    再次 UNKNOWN，来回滚动六次后放弃并退出游戏重进。
+    """
+    recog = object.__new__(recognize_module.Recognizer)
+    img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    img[870][1530] = (255, 128, 0)  # HSV 色相 15，落在 9~19
+    recog._img = img
+    recog._gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
+    recog.scene = Scene.UNDEFINED
+    recog.last_scene = Scene.SHOP_CREDIT
+    recog.last_scene_time = datetime.now()
+    recog.find = lambda name, **kwargs: name == "credit_shop_countdown"
+
+    assert recog.get_scene() == Scene.SHOP_CREDIT
