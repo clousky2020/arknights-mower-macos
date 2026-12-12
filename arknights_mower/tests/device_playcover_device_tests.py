@@ -29,6 +29,7 @@ class RecordingClient:
         self.connected = False
         self.taps: list[tuple[int, int]] = []
         self.swipes: list[tuple[list[tuple[int, int]], float]] = []
+        self.motions: list[tuple[int, tuple[int, int]]] = []
         self.terminated = 0
         self.connects = 0
         self.frames: list[np.ndarray] = []
@@ -62,6 +63,9 @@ class RecordingClient:
 
     def swipe(self, points, *, duration=0.5, interval=0.01):
         self.swipes.append(([tuple(p) for p in points], duration))
+
+    def motion(self, phase, point):
+        self.motions.append((phase, tuple(point)))
 
     def terminate(self):
         self.terminated += 1
@@ -149,6 +153,34 @@ class TestCoordinateMapping:
         device, _ = build_device()
         assert device.swipe_ext([(0, 0), (10, 10)], [100], up_wait=0) is None
 
+    def test_motion_events_maps_phases_and_window_pixels(self):
+        """卫戍按住拖拽：相位映射 BEGAN/MOVED/ENDED，坐标走标准帧→窗口换算。"""
+        device, client = build_device()
+        device.motion_events("DOWN", [(960, 540)])
+        device.motion_events("MOVE", [(960, 480), (960, 420)])
+        device.motion_events("UP", [(960, 420)])
+        assert client.motions == [
+            (0, (1280, 720)),
+            (1, (1280, 640)),
+            (1, (1280, 560)),
+            (3, (1280, 560)),
+        ]
+        assert client.connects == 1
+
+    def test_motion_events_rejects_invalid_input_before_connecting(self):
+        device, client = build_device()
+        with pytest.raises(ValueError, match="无效的触控事件"):
+            device.motion_events("HOLD", [(1, 1)])
+        with pytest.raises(ValueError, match="无效的触控事件"):
+            device.motion_events("UP", [])
+        assert client.connects == 0
+        assert client.motions == []
+
+    def test_motion_events_coerces_float_points(self):
+        device, client = build_device()
+        device.motion_events("DOWN", [(960.7, 540.2)])
+        assert client.motions == [(0, (1280, 720))]
+
 
 class TestContentRect:
     def test_explicit_rect_is_used_for_mapping(self):
@@ -185,6 +217,65 @@ class TestContentRect:
     def test_rect_rejects_wrong_length(self):
         with pytest.raises(GeometryError):
             PlayCoverDevice("127.0.0.1:1", content_rect=(0, 0, 1920))
+
+
+class TestUpscaleWarning:
+    """内容条带低于基准时，连接处按尺寸去重地给出 WARNING。"""
+
+    @pytest.fixture(autouse=True)
+    def isolated_logger(self, monkeypatch, caplog):
+        import logging
+
+        from arknights_mower.utils import log
+
+        monkeypatch.setattr(log.logger, "handlers", [caplog.handler])
+        monkeypatch.setattr(log.logger, "propagate", False)
+        caplog.set_level(logging.DEBUG, logger=log.logger.name)
+
+    @staticmethod
+    def _upscale_warnings(caplog):
+        import logging
+
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING and "低于基准" in record.getMessage()
+        ]
+
+    def test_small_canvas_warns_on_connect(self, caplog):
+        device, _ = build_device(size=(1280, 720))
+        device.connect()
+        warnings = self._upscale_warnings(caplog)
+        assert len(warnings) == 1
+        assert "1280×720" in warnings[0]
+
+    def test_canvas_meeting_standard_is_silent(self, caplog):
+        device, _ = build_device(size=(2560, 1440))
+        device.connect()
+        assert self._upscale_warnings(caplog) == []
+
+    def test_reconnect_same_size_does_not_repeat_warning(self, caplog):
+        device, _ = build_device(size=(1280, 720))
+        device.connect()
+        device.connect()
+        assert len(self._upscale_warnings(caplog)) == 1
+
+    def test_explicit_small_rect_also_warns(self, caplog):
+        device, _ = build_device(size=(2560, 1440), rect=(0, 120, 1226, 690))
+        device.connect()
+        warnings = self._upscale_warnings(caplog)
+        assert len(warnings) == 1
+        assert "1226×690" in warnings[0]
+
+    def test_resize_back_to_standard_clears_dedup(self, caplog):
+        device, client = build_device(size=(1280, 720))
+        device.connect()
+        client._size = (2560, 1440)
+        device.connect()
+        assert len(self._upscale_warnings(caplog)) == 1
+        client._size = (1280, 720)
+        device.connect()
+        assert len(self._upscale_warnings(caplog)) == 2
 
 
 class TestFrames:
@@ -441,6 +532,35 @@ class TestConnectionLifecycle:
         device, client = build_device()
         device.exit()
         assert client.terminated == 0
+
+    def test_exit_after_task_stop_quits_game_without_a_connection(self, monkeypatch):
+        """卫戍等 MAA 任务停止后 socket 可能已失联，关游戏不能依赖它。"""
+        quit_game = MagicMock()
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._quit_game", quit_game
+        )
+        device, client = build_device()
+        device.exit_after_task_stop()
+        quit_game.assert_called_once_with()
+        assert client.connects == 0
+
+    def test_exit_after_task_stop_closes_live_connection(self, monkeypatch):
+        quit_game = MagicMock()
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._quit_game", quit_game
+        )
+        device, client = build_device()
+        device.connect()
+        device.exit_after_task_stop()
+        assert client.terminated == 1
+        assert client.connected is False
+        quit_game.assert_called_once_with()
+
+    def test_exit_after_task_stop_rejects_closed_device(self):
+        device, _ = build_device()
+        device.close()
+        with pytest.raises(RuntimeError):
+            device.exit_after_task_stop()
 
     def test_launch_reuses_a_game_that_is_still_starting(self, monkeypatch):
         """A window opened a moment ago has no service yet; that is not a dead one."""

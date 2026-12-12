@@ -1,6 +1,6 @@
 # 双实例运行档案（账号 1 = AVD，账号 2 = PlayCover）
 
-> 更新：2026-12-11。本文档供后续会话快速接上下文，记录两个 Mower 实例的区分方式、
+> 更新：2026-12-12。本文档供后续会话快速接上下文，记录两个 Mower 实例的区分方式、
 > 启动命令、当前代码状态与本轮修复历史。
 
 ## 一、两个实例怎么区分（后续对话必读）
@@ -51,6 +51,7 @@ cd /Users/mac/software_project/mower-account2 && nohup ./start.sh > /tmp/acc2_st
 - 锁屏不影响 SCRN（多次锁屏下正常截图）；但 SCRN 卡死的具体诱因未查明，属游戏/MaaTools 侧问题，Mower 靠 launch 自愈（判僵尸→quit→wait exit≤30s→open→poll）。
 - MAA 连接：`maa_needs_adb=False` + `maa_touch_option="MacPlayTools"` + 空 adb + 跳过 guard_adb。已 6+ 次连接成功，0 报错。
 - 空闲 >300s 的动作映射（`_get_idle_action`）：`close_simulator_when_idle=true` 时因 `owns_simulator=False` 走 `exit`（关游戏）。
+- **PlayCover 游戏窗口必须保持最大化，勿拖动、勿改尺寸、勿双击标题栏还原**：PlayTools 报的游戏画布跟随窗口大小，窗口缩小后画布随之变小（实测缩窗时仅 1226×690 内容条带），mower 放大重采样到 1920×1080 标准帧后识别整体退化——表现为房间名单滚动失败（14~57 次/小时）、信用商店进不去等"识别类玄学错误"；窗口最大化后画布恢复 1920×1080，该类错误归零（2026-12-12 实测）。PlayCover 设置里的 `resolution=2 / windowWidth=1920 / windowHeight=1080` 需要配合足够大的窗口才能兑现。`device.py` 连接时会自动检测：内容条带低于基准即打 WARNING（含"低于基准"字样），排查识别错误先 grep 这条日志。
 
 ## 四、账号 2 当前运行状态（留档时点）
 

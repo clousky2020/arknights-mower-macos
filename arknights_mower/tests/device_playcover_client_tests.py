@@ -274,6 +274,17 @@ class TestTouch:
                 with pytest.raises(ValueError, match="至少需要一个点"):
                     connection.swipe([])
 
+    def test_motion_phases_span_separate_calls(self):
+        """BEGAN 跨调用保持按住，直到后续调用送达 ENDED。"""
+        with FakeService() as service:
+            with open_connection(service.address) as connection:
+                connection.motion(0, (5, 6))
+                connection.motion(1, (7, 8))
+                connection.motion(3, (7, 8))
+        assert [payload[0] for payload in service.payloads] == [0, 1, 3]
+        assert struct.unpack(">HH", service.payloads[0][1:5]) == (5, 6)
+        assert struct.unpack(">HH", service.payloads[-1][1:5]) == (7, 8)
+
 
 class TestTerminate:
     def test_terminate_sends_the_command(self):
