@@ -29,6 +29,11 @@ def robot_solver(tmp_path, monkeypatch):
     solver.recruit_index = 1
     solver.agent_choose = {}
     solver.back = Mock()
+    # __new__ 绕过 __init__：补齐选标签防卡死路径依赖的字段
+    solver._tag_taps = {}
+    solver._tag_taps_slot = None
+    solver.normal = np.full((8, 8, 3), 200, dtype=np.uint8)
+    solver.rare = np.full((8, 8, 3), 100, dtype=np.uint8)
 
     def save_roster(potential=0):
         characters = [
@@ -330,6 +335,59 @@ def test_transition_selects_tags_sets_350_and_ignores_permit_floor(
     else:
         solver.tap_element.assert_not_called()
         solver.back.assert_called_once_with()
+
+
+def _stall_solver(robot_solver):
+    """单个待选标签、场景恒定 RECRUIT_TAGS 的 solver：专供连点防卡死用例。"""
+    solver, _, _ = robot_solver
+    solver.scene = Mock(return_value=recruit.Scene.RECRUIT_TAGS)
+    solver.refresh = False
+    solver.tags = {1: {"医疗干员": (560, 660)}}
+    solver.agent_choose = {
+        1: {"tags": ["医疗干员"], "level": 4, "result": [], "choosed": False}
+    }
+    solver.get_ticket_number = Mock(return_value=0)
+    solver.recog = SimpleNamespace(img=np.zeros((1080, 1920, 3), dtype=np.uint8))
+    solver.find = Mock(return_value=None)
+    solver.tap = Mock()
+    return solver
+
+
+def test_tag_stall_reports_and_raises_after_limit(robot_solver):
+    """点击始终不落地：第 _TAG_STALL_TAPS+1 拍抛识别错误，不再无限重敲。"""
+    solver = _stall_solver(robot_solver)
+    solver.tag_not_choosed = Mock(return_value=True)
+
+    for _ in range(recruit._TAG_STALL_TAPS):
+        solver.transition()
+    assert solver.tap.call_count == recruit._TAG_STALL_TAPS
+    assert solver._tag_taps["医疗干员"] == recruit._TAG_STALL_TAPS
+
+    with pytest.raises(recruit.RecognizeError, match="连点无响应"):
+        solver.transition()
+    # 抛错发生在本拍点击之后，计数恰好超限
+    assert solver._tag_taps["医疗干员"] == recruit._TAG_STALL_TAPS + 1
+
+
+def test_tag_stall_counter_clears_when_selection_lands(robot_solver):
+    """点满上限前一拍选中生效：计数清零、继续正常流程，不误报。"""
+    solver = _stall_solver(robot_solver)
+    reads = {"n": 0}
+
+    def not_choosed(_img):
+        reads["n"] += 1
+        return reads["n"] <= recruit._TAG_STALL_TAPS
+
+    solver.tag_not_choosed = Mock(side_effect=not_choosed)
+
+    for _ in range(recruit._TAG_STALL_TAPS + 1):
+        solver.transition()
+
+    # 前 5 拍点击、第 6 拍读到选中并清零，票据 0 走 back 推进栏位
+    assert solver.tap.call_count == recruit._TAG_STALL_TAPS
+    assert "医疗干员" not in solver._tag_taps
+    assert solver.recruit_index == 2
+    solver.back.assert_called_once_with()
 
 
 @pytest.mark.parametrize("before", [0, 10, 20, 30, 40, 50])

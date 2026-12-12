@@ -20,7 +20,7 @@ from arknights_mower.utils.graph import SceneGraphSolver
 from arknights_mower.utils.image import cmatch, cropimg, loadres, thres2
 from arknights_mower.utils.log import log_parent_context, logger
 from arknights_mower.utils.mastery_recommendation import get_cultivate_snapshot
-from arknights_mower.utils.recognize import Recognizer, Scene
+from arknights_mower.utils.recognize import RecognizeError, Recognizer, Scene
 from arknights_mower.utils.resource_pkg import (
     register_resource_reload,
     resource_pkg_path,
@@ -45,6 +45,11 @@ def _load_recruit_models():
 
 
 recruit_res_template, tag_template = _load_recruit_models()
+
+#: 同一标签连续点击后仍判"未选中"的上限拍数。正常流程里一次点击下一拍就应读到
+#: 选中并清零计数；超限说明点击没有落地（表单动画未结束、输入通道异常等），继续
+#: 重敲只会来回切换选中态、把时长显示带着循环，任务无限卡死。
+_TAG_STALL_TAPS = 5
 
 
 @register_resource_reload
@@ -101,6 +106,9 @@ class RecruitSolver(SceneGraphSolver):
         self.result_agent = {}
         self.tags = {}
         self.ticket_number = None
+        # 选标签防卡死：当前栏位内每个"点了仍判未选中"的标签的连续拍数。
+        self._tag_taps = {}
+        self._tag_taps_slot = None
 
         self.normal = loadres("recruit/choose_template/normal")
         self.rare = loadres("recruit/choose_template/rare")
@@ -329,14 +337,28 @@ class RecruitSolver(SceneGraphSolver):
                 choose = self.agent_choose[self.recruit_index]["tags"]
                 tags = self.tags[self.recruit_index]
                 logger.debug("%s号招募位：待选标签：%s", self.recruit_index, choose)
+                if self._tag_taps_slot != self.recruit_index:
+                    self._tag_taps_slot = self.recruit_index
+                    self._tag_taps = {}
                 tag_all_choose = True
+                no_progress = {}
                 for x in choose:
                     h, w, _ = tag_template[x].shape
                     tag_img = cropimg(self.recog.img, [tags[x], va(tags[x], (w, h))])
 
                     if self.tag_not_choosed(tag_img):
                         tag_all_choose = False
+                        self._tag_taps[x] = self._tag_taps.get(x, 0) + 1
+                        no_progress[x] = self._tag_choose_distance(tag_img)
                         self.tap(tags[x])
+                    else:
+                        self._tag_taps.pop(x, None)
+
+                stalled = [
+                    x for x in no_progress if self._tag_taps[x] > _TAG_STALL_TAPS
+                ]
+                if stalled:
+                    self._report_tag_stall(stalled, no_progress)
 
                 if tag_all_choose is False:
                     return
@@ -880,6 +902,37 @@ class RecruitSolver(SceneGraphSolver):
             return False
 
         return True
+
+    def _tag_choose_distance(self, tag: np.ndarray) -> tuple[int, int]:
+        """标签裁剪块与两种选中态模板的平均色距，供卡死现场诊断。"""
+        base = np.array(cv2.mean(tag)[:3]).astype(int)
+
+        def diff(other):
+            d = base - np.array(cv2.mean(other)[:3]).astype(int)
+            return int(np.max(np.maximum(d, 0)) - np.min(np.minimum(d, 0)))
+
+        return diff(self.normal), diff(self.rare)
+
+    def _report_tag_stall(self, stalled, distances) -> None:
+        """点击无响应时的现场留证与退出。
+
+        连续 ``_TAG_STALL_TAPS`` 拍以上点击都没有让标签进入选中态，说明输入没有
+        落地或画面停在动画里；继续敲只会让选中态来回切换。留一张归档截图和各标签
+        色距作为证据，再按识别失败抛错，让本次招募走既有的保留重试路径，下一轮
+        从干净的表单重新开始。
+        """
+        detail = "、".join(
+            f"{x}（连点{self._tag_taps[x]}拍，色距normal/rare="
+            f"{distances[x][0]}/{distances[x][1]}）"
+            for x in stalled
+        )
+        logger.error(
+            "%s号招募位：标签点击无响应，停止本次招募：%s",
+            self.recruit_index,
+            detail,
+            extra={"archive_screenshots": True},
+        )
+        raise RecognizeError("公招标签连点无响应")
 
     def get_recruit_time(
         self, mode="hour" or "minute", height: int | None = 84, thres: int | None = 100
