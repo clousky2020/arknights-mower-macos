@@ -1,85 +1,86 @@
-# 双实例运行档案（账号 1 = AVD，账号 2 = PlayCover）
+# Mower 多实例运行档案（PlayCover ×2 + AVD ×1）
 
-> 更新：2026-12-12。本文档供后续会话快速接上下文，记录两个 Mower 实例的区分方式、
-> 启动命令、当前代码状态与本轮修复历史。
+> 更新：2026-12-12。记录各实例的区分方式、部署布局、启停命令、PlayCover 关键事实与修复历史，供后续会话快速接上下文。
 
-## 一、两个实例怎么区分（后续对话必读）
+## 一、代码源与部署布局
 
-2026-12-12 起两个实例共用主检出 `mac-avd` 一份代码（原账号 2 的 `.agents/worktrees/dsh-ef5479f1-1b18` worktree 与同名分支已退役删除），实例隔离完全靠数据目录与 webview 端口。
+**单代码源**：所有实例共用主检出 `/Users/mac/software_project/arknights-mower`（分支 `mac-avd`）。原账号 2 的 worktree `.agents/worktrees/dsh-ef5479f1-1b18` 与同名分支已退役删除。实例隔离只靠 `MOWER_DATA_DIR`。
 
-| | 账号 1 | 账号 2 |
-|---|---|---|
-| 代码目录 | `/Users/mac/software_project/arknights-mower`（分支 `mac-avd`） | 同左（共用） |
-| 数据目录 `MOWER_DATA_DIR` | 未设置（默认主检出 `config/`） | `/Users/mac/software_project/mower-account2` |
-| 设备后端 | AVD（Android 模拟器，adb） | PlayCover（iOS，PlayTools，127.0.0.1:1717） |
-| 日志目录 | `/Users/mac/software_project/arknights-mower/log/` | `/Users/mac/software_project/mower-account2/log/` |
-| webview 端口 | 58000（conf `webview.port`） | 58001 |
-| Python | `venv/bin/python`（3.12，GUI 用） | 同左（GUI 用）；测试用 `.venv`（3.14） |
-| 配置文件 | `<主检出>/config/conf.yml` | `/Users/mac/software_project/mower-account2/config/conf.yml` |
-| `rogue.mode` | 0（刷等级） | 1（刷源石锭，锭已满 999） |
+**部署产物集中在 `/Users/mac/mower`**（与代码仓分离，避免和其它项目混在 `software_project` 里被误删）：
 
-**区分命令**（cwd 两实例相同，不再是判据；`MOWER_DATA_DIR` 环境变量是唯一归属依据。命令行都是相对路径 `./webview_ui.py`，`pgrep -f` 按路径区分不了主进程）：
-
-```bash
-for p in $(pgrep -f webview_ui.py); do echo "$p: $(ps eww -p $p 2>/dev/null | tr ' ' '\n' | grep '^MOWER_DATA_DIR=' || echo '<未设置=账号1>')"; done
+```
+/Users/mac/mower/
+├─ data/
+│  ├─ playcover-acc1/   # 账号1 = PlayCover 副号
+│  ├─ playcover-acc2/   # 账号2 = PlayCover 主号
+│  └─ avd/              # 备用 = AVD（特殊时使用）
+├─ maa-playcover-acc1/  maa-playcover-acc2/  maa-avd/   # 每 profile 一份独立 MAA 工作副本
+└─ bin/
+   ├─ start-playcover-acc1.sh  start-playcover-acc2.sh  start-avd.sh
+   └─ stop-all.sh
 ```
 
-**启动账号 2**：在用户自己的 Terminal 里执行 `/Users/mac/software_project/mower-account2/start.sh`（脚本 cd 主检出并导出 `MOWER_DATA_DIR`）。注意：从自动化会话的 shell 后台拉起会被会话进程树回收杀掉（2026-12-12 实测两次），必须落在用户终端进程下。
+| | playcover-acc1（账号1） | playcover-acc2（账号2） | avd（备用） |
+|---|---|---|---|
+| 后端 | PlayCover 127.0.0.1:**1718** | PlayCover 127.0.0.1:**1717** | AVD emulator-5554 |
+| 包名 `playcover_bundle_id` | `com.hypergryph.arknights.dual` | 空→官方 `com.hypergryph.arknights` | — |
+| `MOWER_DATA_DIR` | `~/mower/data/playcover-acc1` | `~/mower/data/playcover-acc2` | `~/mower/data/avd` |
+| MAA | `~/mower/maa-playcover-acc1`（`CompatMac`） | `~/mower/maa-playcover-acc2`（`CompatMac`） | `~/mower/maa-avd`（`General`） |
+| webview 端口 / token | **58010** + 固定 token | **58011** + 固定 token | **58012** + 固定 token |
+| Python | `venv/bin/python`（3.12，GUI） | 同左 | 同左 |
 
-**停止账号 2**：只杀 `MOWER_DATA_DIR=mower-account2` 的那组进程；误杀账号 1 会打断 AVD 侧排班。历史上曾因 pgrep 误匹配同时杀错/漏杀，动手前务必用上面的区分命令逐个核对。
+> 注意：`playcover-acc1` 与 `avd` 是**同一个游戏号**，二者**绝不同时运行**（会挤号）。AVD 仅作特殊备用。
 
-**关键教训**：改代码只需提交 `mac-avd`，哪个实例重启后自然吃到新代码；不存在"改动进不了运行副本"的双树同步问题（这正是旧 worktree 部署曾造成的事故源）。
+## 二、启动 / 停止
 
-## 二、本轮（2026-12-10 ~ 12-11）修复历史
+```bash
+# 启动（必须落在用户自己的 Terminal 进程下；从自动化会话后台拉起会被会话进程树回收杀掉）
+~/mower/bin/start-playcover-acc1.sh
+~/mower/bin/start-playcover-acc2.sh
+~/mower/bin/start-avd.sh          # 需先启动 Android 模拟器 emulator-5554
 
-提交分支 `dsh-ef5479f1-1b18`，已全部推送 origin（clousky2020/arknights-mower-mac）并合入 `mac-avd`。12-12 该分支退役（见第一节），后续批次（`456290536` 防休眠、`78ee46f47` 画布告警、`2cbb91821` 卫戍设备契约）直接提交 `dsh` 后合入，现全部在 `mac-avd`（合并点 `c4f6a67ea`），此后的提交都走 `mac-avd`。
+# 停止（三套一起优雅停）
+~/mower/bin/stop-all.sh
+```
 
-1. **`067c09bf9` feat(device)**: PlayCover 后端全量落地（`arknights_mower/utils/device/playcover/` 七个模块 + 预检 + UI 预设 macos.playcover + MAA 传输适配 + 无按键后端 `supports_keyevent`/`tap_return_button` + return/return_light/return_close 模板）。
-2. **`676d828ee` fix(schedule)**: `room_detail_ready` 判面板白色背景带（`img[4:26, 1300:1650]` 全像素 ≥252），干员卡片边界判亮度骤降（dy∈0..3，降幅 ≥100），兼容后端抗锯齿差异。
-3. **`2afc672c3` fix(timer)**: 倒计时 OCR 确认判据改字形轮廓对称差（XOR 最小 + 次优字差异 ≥8 + 字形区外暗边 ≤48）。
-4. **`2f0fe47f6` fix(timer)**: `resident_timer_is_blank` 裁掉条带尾部连续整行暗于 131 的像素（PlayCover 卡片下沿比固定 35 行条带短 4 行）。
-5. **`d3c0a1133` fix(schedule)**: `read_operator_time` 宿舍读时失败时先判 `_slot_timer_is_blank(cord)`——空栏按满心情处理返回 `datetime.now()`，非空栏才抛 `RecognizeError`。修复了宿舍 1 第 4 岗满心情卡死（心情读数 23.9 走不到原 `measured == 24` 分支）。
-6. **`1f585c1f7` + `3599510ea` fix(playcover)**: `launch()` 不再见了进程就杀——先 `_connect_within(launch_timeout)` 连接+截图验证；`_connect_within` 用 `capture_frame()` 做健康检查（握手 OKAY 不代表截图线程活着，僵尸态连接成功但 SCRN 永久超时）。
-7. **`6ec8ec341` fix(playcover)**: `DeviceUnavailable` 改继承 `ConnectionError`（原 `RuntimeError`）。worker 循环的 RuntimeError 分支连续两次即 raise，且 `wait_for_recovery` 只重试 `RECOVERABLE_DEVICE_ERRORS`（ConnectionError 系），僵尸超时第二次会终止 worker（12:12 实测停摆 7 分钟并导致订单过期漏单）。改后走 ConnectionError 分支 + 30 秒冷却重试。**漏单根因闭合**：漏单不是 PlayCover 卡顿，是 worker 停摆窗口内订单过期——修好本条即消除该类漏单。
+launcher 实质：`MOWER_DATA_DIR=<profile>` + 代码仓 venv 跑 `./webview_ui.py`。
+
+`stop-all.sh` 的停止顺序：先打 HTTP `GET /stop`（带 `webview.token`，触发 `@save_state` 落库 + 停 worker，等同 UI「停止任务并保存」）→ 再发 `SIGINT`（mower 的优雅关闭链：停 worker→收尾游戏→存盘→关设备/日志）→ 30s 未退降级 `SIGTERM` → 再不退 `SIGKILL`。只命中 `MOWER_DATA_DIR` 在 `~/mower/data` 下的主进程（跳过 `--desktop-worker` 子进程）。
+
+- **为何不是直接 `kill -TERM`**：mower 没注册 SIGTERM 处理器，Python 默认不跑 `atexit`，`kill -TERM` 会丢未落盘状态。
+- **固定端口/token 的前提**：`desktop_port` 仅当 `webview.token` 与 `webview.port` 都设置时才用固定端口（否则随机口）；且设了 token 后 mower 绑 `0.0.0.0`（局域网可达、靠 token 鉴权）。实例若是改 token 之前启动的，`/stop` 打不通会自动退回 SIGINT（仍优雅存盘），下次用 launcher 重启即走 `/stop`。
+- **别在设备设置页整表重存配置**：`playcover_bundle_id` 是新增字段、UI 未暴露，覆盖式保存可能把它冲回空。
 
 ## 三、PlayCover 后端的关键事实（勿重测）
 
-- PlayTools 协议：2 字节大端长度 + ASCII 命令（`protocol.py:65 encode_request`）。4 字节小端探测必超时。
-- `client.terminate()`（TERM）不能真正关游戏，只会让服务僵尸化（进程活、端口占、无应答）。真关用 `osascript -e 'tell application id "com.hypergryph.arknights" to quit'`（bundle id 而非名字，锁屏下也有效）。
-- MaaTools 的截图线程可单独卡死：握手 OKAY、VERN 正常，但 SCRN 永久超时，且伴随 socket 泄漏（数千 CLOSED/CLOSE_WAIT）。唯一恢复手段 = 退出游戏进程重启。
-- 锁屏不影响 SCRN（多次锁屏下正常截图）；但 SCRN 卡死的具体诱因未查明，属游戏/MaaTools 侧问题，Mower 靠 launch 自愈（判僵尸→quit→wait exit≤30s→open→poll）。
-- MAA 连接：`maa_needs_adb=False` + `maa_touch_option="MacPlayTools"` + 空 adb + 跳过 guard_adb。已 6+ 次连接成功，0 报错。
-- 空闲 >300s 的动作映射（`_get_idle_action`）：`close_simulator_when_idle=true` 时因 `owns_simulator=False` 走 `exit`（关游戏）。
-- **PlayCover 游戏窗口必须保持最大化，勿拖动、勿改尺寸、勿双击标题栏还原**：PlayTools 报的游戏画布跟随窗口大小，窗口缩小后画布随之变小（实测缩窗时仅 1226×690 内容条带），mower 放大重采样到 1920×1080 标准帧后识别整体退化——表现为房间名单滚动失败（14~57 次/小时）、信用商店进不去等"识别类玄学错误"；窗口最大化后画布恢复 1920×1080，该类错误归零（2026-12-12 实测）。PlayCover 设置里的 `resolution=2 / windowWidth=1920 / windowHeight=1080` 需要配合足够大的窗口才能兑现。`device.py` 连接时会自动检测：内容条带低于基准即打 WARNING（含"低于基准"字样），排查识别错误先 grep 这条日志。
+- PlayTools 协议：2 字节大端长度 + ASCII 命令（`protocol.py`）。4 字节小端探测必超时。
+- 双开靠**改 Bundle ID 的第二份 app**（`com.hypergryph.arknights.dual`）实现：每实例在 PlayCover `App Settings/<包名>.plist` 有独立 `maaToolsPort`（副号 1718 / 主号 1717），且 `bypass/maaTools/playChain/resolution` 等均按包名各存一份。客户端虽内置反作弊（`tersafe2.framework`/`RiskControl.bundle`），但改包名后副号可正常登录进主界面（2026-12-12 实测，命门证伪）。
+- `client.terminate()`（TERM）不真关游戏，只会服务僵尸化（进程活、端口占、无应答）。真关用 `osascript -e 'tell application id "<包名>" to quit'`；mower 按 `playcover_bundle_id` 选择拉起/结束/`pgrep` 的包名（见修复 `5b2bb0d76`）。
+- **窗口必须保持最大化**：PlayTools 画布跟随窗口大小，缩窗后画布变小→mower 放大重采样→识别退化（表现为房间名单/信用商店等玄学失败）。`device.py` 连接时内容条带低于基准会打 WARNING（含「低于基准」），排查先 grep 这条。
+- 锁屏不影响 SCRN；但 SCRN 可单独僵尸（握手 OK、SCRN 永久超时+socket 泄漏），靠 `launch()` 自愈（判僵尸→quit→wait≤30s→open→poll）。
+- MAA 连接 PlayCover：`maa_needs_adb=False` + `maa_touch_option="MacPlayTools"` + `maa_conn_preset=CompatMac` + 跳过 guard_adb。
 
-## 四、账号 2 当前运行状态（留档时点）
+## 四、修复历史要点
 
-- 账号 2 自 17:01 起与账号 1 共用主检出 `mac-avd` 运行（旧 worktree 部署退役）。
-- 防休眠已由 keepawake 代码自动管理，无需手动挂 caffeinate。两层寿命不同：**系统层** `caffeinate -i -s -w <账号2主进程pid>` 随进程常驻（账号 2 存活期间整机不自动睡眠）；**屏幕层** `caffeinate -u -d -t 43200 -w <pid>` 随游戏开合——`launch()` 成功后持有（点亮+防息屏），游戏被空闲策略或任务收尾关闭时释放，休息期允许自然息屏，下个任务窗口自动再点亮。核对命令 `pgrep -fl caffeinate`：休息期应只剩 `-i -s` 那条；`-u -d` 残留说明释放路径断了。要停用改 conf `playcover_prevent_sleep: false` 后重启。
-- MAA 肉鸽偶发「任务出错：自动肉鸽」（卡在招募组合页），MAA 侧问题，会自动恢复，无需处理。
-- 遗留：信赖收取不及时——账号 2 跑单间隔短，队列几乎一直有任务，收集流程轮不到。用户已接受现状，不改。
-- 遗留：`room_scroll_recovery_tests.py` 4 个失败在纯上游 alpha 也失败，与本分支无关（已验证基线）。
+- 本会话新增：`5b2bb0d76` 按实例 Bundle ID 拉起/结束（修双开误控另一账号）；`7d311bd69` 窗口标题/托盘显示所驱动实例（端口+账号）。
+- 宿舍「名单滚动/计时重读后未确认」类失败（PlayCover 特有、AVD 不复现）：根因是 PlayCover 滑动抬手残留速度导致惯性漂移 + 固定坐标零余量探针，已由 `86b6fe431`/`b3ab21679`（惯性漂移）与 `9a326b462`（端点判据留余量）修复。
+- 更早的 PlayCover 落地/防休眠/卫戍契约/公招卡死等历史见 git log（`git log --oneline | grep -iE 'playcover|recruit|schedule'`）。
 
 ## 五、常用命令速查
 
 ```bash
-# 账号 2 日志（最新）
-tail -f /Users/mac/software_project/mower-account2/log/runtime.log
+# 区分实例归属（命令行都是相对 ./webview_ui.py，pgrep 按路径区分不了；看 MOWER_DATA_DIR）
+for p in $(pgrep -f webview_ui.py); do echo "$p: $(ps eww -p $p 2>/dev/null | tr ' ' '\n' | grep '^MOWER_DATA_DIR=' || echo '<未设置>')"; done
 
-# 健康：未核实/ERROR 计数（本 run）
-python3 - <<'EOF'
-lines=open('/Users/mac/software_project/mower-account2/log/runtime.log').readlines()
-idx=[i for i,l in enumerate(lines) if '开始运行Mower' in l]
-seg=lines[idx[-1]:] if idx else lines
-print('未核实:', sum(1 for l in seg if '恢复倒计时未核实' in l and 'DEBUG' not in l))
-print('ERROR:', sum(1 for l in seg if 'ERROR' in l and 'DEBUG' not in l))
-EOF
+# 健康：未核实/ERROR 计数（改 profile 名）
+tail -f ~/mower/data/playcover-acc1/log/runtime.log
 
-# PlayTools 健康探针（握手→VERN→SCRN）
-# 见 arknights_mower/utils/device/playcover/protocol.py；SCRN 超时=僵尸态
+# PlayCover 只读验证（不抢正在被 mower 占用的单一连接；先停该 profile 的 mower）
+cd /Users/mac/software_project/arknights-mower
+MOWER_DATA_DIR=~/mower/data/playcover-acc1 venv/bin/python -m arknights_mower.utils.device.playcover.verify --address 127.0.0.1:1718
 
-# 推送（必须 SSH；dsh 分支已删除，只剩 mac-avd）
-git push git@github.com:clousky2020/arknights-mower-mac.git mac-avd
+# 推送（origin = clousky2020/arknights-mower-mac，必须 SSH）
+git push origin mac-avd
 
 # 测试（只跑相关文件；全量 pytest 曾吃 48GB 内存，禁跑）
 /Users/mac/software_project/arknights-mower/.venv/bin/python -m pytest arknights_mower/tests/<相关>_tests.py -q
