@@ -25,7 +25,12 @@ from arknights_mower.utils.device.playcover.client import (
     PlayToolsConnection,
     PlayToolsError,
 )
-from arknights_mower.utils.device.playcover.geometry import ContentRect, GeometryError
+from arknights_mower.utils.device.playcover.geometry import (
+    STANDARD_FRAME_HEIGHT,
+    STANDARD_FRAME_WIDTH,
+    ContentRect,
+    GeometryError,
+)
 from arknights_mower.utils.device.playcover.protocol import ProtocolError
 from arknights_mower.utils.log import logger
 
@@ -79,6 +84,7 @@ class PlayCoverDevice:
             _coerce_rect(content_rect) if content_rect is not None else None
         )
         self._profiled_size: tuple[int, int] | None = None
+        self._upscale_warned_for_size: tuple[int, int] | None = None
         self._closed = False
         self.adb_bin = adb_bin
         self.launch_timeout = launch_timeout
@@ -111,6 +117,7 @@ class PlayCoverDevice:
         if self._content_rect is None:
             width, height = self.window_size
             self._content_rect = geometry.standard_content_rect(width, height)
+            self._warn_if_upscaling(self._content_rect)
         return self._content_rect
 
     @property
@@ -138,10 +145,38 @@ class PlayCoverDevice:
         self._profiled_size = size
         if self._content_rect is None:
             self._content_rect = geometry.standard_content_rect(*size)
+        self._warn_if_upscaling(self._content_rect)
 
     @property
     def connected(self) -> bool:
         return self._client.connected
+
+    def _warn_if_upscaling(self, rect: ContentRect) -> None:
+        """Warn once per window size when capture must upscale toward the standard frame.
+
+        PlayCover renders the game into a canvas that tracks the window size, and
+        ``crop_and_resize`` maps that canvas to the fixed ``(1080, 1920)`` standard
+        frame. When the content rectangle is smaller than the frame, the resize
+        magnifies pixels the source never had, and template matching degrades the
+        same way a blurry screenshot would. This is not a black frame or a dead
+        capture thread, so nothing recovers on its own: the window (or its
+        PlayCover resolution setting) has to grow back. Warn once for each distinct
+        window size so a normal reconnect does not spam the log.
+        """
+        if rect.width >= STANDARD_FRAME_WIDTH and rect.height >= STANDARD_FRAME_HEIGHT:
+            self._upscale_warned_for_size = None
+            return
+        if self._upscale_warned_for_size == (rect.width, rect.height):
+            return
+        self._upscale_warned_for_size = (rect.width, rect.height)
+        logger.warning(
+            "PlayCover 内容条带 %d×%d 低于基准 %d×%d，截图需放大重采样，识别会退化为糊图；"
+            "请将游戏窗口保持最大化（勿拖动或改尺寸）后重启游戏。",
+            rect.width,
+            rect.height,
+            STANDARD_FRAME_WIDTH,
+            STANDARD_FRAME_HEIGHT,
+        )
 
     def _ensure_connected(self) -> None:
         self._check_open()

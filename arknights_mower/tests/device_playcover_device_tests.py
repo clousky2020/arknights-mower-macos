@@ -187,6 +187,65 @@ class TestContentRect:
             PlayCoverDevice("127.0.0.1:1", content_rect=(0, 0, 1920))
 
 
+class TestUpscaleWarning:
+    """内容条带低于基准时，连接处按尺寸去重地给出 WARNING。"""
+
+    @pytest.fixture(autouse=True)
+    def isolated_logger(self, monkeypatch, caplog):
+        import logging
+
+        from arknights_mower.utils import log
+
+        monkeypatch.setattr(log.logger, "handlers", [caplog.handler])
+        monkeypatch.setattr(log.logger, "propagate", False)
+        caplog.set_level(logging.DEBUG, logger=log.logger.name)
+
+    @staticmethod
+    def _upscale_warnings(caplog):
+        import logging
+
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.levelno == logging.WARNING and "低于基准" in record.getMessage()
+        ]
+
+    def test_small_canvas_warns_on_connect(self, caplog):
+        device, _ = build_device(size=(1280, 720))
+        device.connect()
+        warnings = self._upscale_warnings(caplog)
+        assert len(warnings) == 1
+        assert "1280×720" in warnings[0]
+
+    def test_canvas_meeting_standard_is_silent(self, caplog):
+        device, _ = build_device(size=(2560, 1440))
+        device.connect()
+        assert self._upscale_warnings(caplog) == []
+
+    def test_reconnect_same_size_does_not_repeat_warning(self, caplog):
+        device, _ = build_device(size=(1280, 720))
+        device.connect()
+        device.connect()
+        assert len(self._upscale_warnings(caplog)) == 1
+
+    def test_explicit_small_rect_also_warns(self, caplog):
+        device, _ = build_device(size=(2560, 1440), rect=(0, 120, 1226, 690))
+        device.connect()
+        warnings = self._upscale_warnings(caplog)
+        assert len(warnings) == 1
+        assert "1226×690" in warnings[0]
+
+    def test_resize_back_to_standard_clears_dedup(self, caplog):
+        device, client = build_device(size=(1280, 720))
+        device.connect()
+        client._size = (2560, 1440)
+        device.connect()
+        assert len(self._upscale_warnings(caplog)) == 1
+        client._size = (1280, 720)
+        device.connect()
+        assert len(self._upscale_warnings(caplog)) == 2
+
+
 class TestFrames:
     def test_capture_returns_standard_frame(self):
         device, client = build_device()
