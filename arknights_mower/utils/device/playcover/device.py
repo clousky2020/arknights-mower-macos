@@ -31,7 +31,7 @@ from arknights_mower.utils.device.playcover.geometry import (
     ContentRect,
     GeometryError,
 )
-from arknights_mower.utils.device.playcover.protocol import ProtocolError
+from arknights_mower.utils.device.playcover.protocol import ProtocolError, TouchPhase
 from arknights_mower.utils.log import logger
 
 #: How long ``launch`` waits for the service to accept a connection. The game
@@ -422,6 +422,29 @@ class PlayCoverDevice:
             time.sleep(up_wait / 1000.0)
         return frame
 
+    def motion_events(self, kind: str, points: Iterable[tuple[int, int]]) -> None:
+        """Feed held-pointer events through, matching ``Device.motion_events``.
+
+        卫戍协议需要跨调用按住手指（DOWN → MOVE×N → UP）。PlayTools 的 TUCH
+        命令同样按相位逐帧投递、BEGAN 一直保持到 ENDED，正好一一对应；节奏由
+        调用方的调用间隔决定，与 ADB 端 `input motionevent` 跨命令保留按下状态
+        的语义一致。坐标从标准帧映射到窗口像素，复用 swipe 的同一条换算路径
+        （连续重复点会被合并，与手势去重规则相同）。
+        """
+        batch = [(int(x), int(y)) for x, y in points]
+        if kind not in {"DOWN", "MOVE", "UP"} or not batch:
+            raise ValueError("无效的触控事件")
+        phase = {
+            "DOWN": TouchPhase.BEGAN,
+            "MOVE": TouchPhase.MOVED,
+            "UP": TouchPhase.ENDED,
+        }[kind]
+        self._ensure_connected()
+        window_points = geometry.gesture_to_window(batch, self.content_rect)
+        with self._service_errors():
+            for window_point in window_points:
+                self._client.motion(phase, window_point)
+
     def send_keyevent(self, keycode: int) -> None:
         """Unsupported: the protocol injects touches only.
 
@@ -586,6 +609,25 @@ class PlayCoverDevice:
                 self._client.terminate()
         finally:
             self._client.close()
+        _quit_game()
+
+    def exit_after_task_stop(self) -> None:
+        """停止大型任务后关闭当前游戏，不重连或重新启动设备。
+
+        ADB 后端用 force-stop 立刻断掉对局；这里的等价手段是 osascript
+        quit——MAA 接管期间本连接的 socket 可能已经失联，quit 不依赖它，
+        锁屏下同样生效。socket 还活着时先 TERM 再断开，让端口留下和
+        ``exit`` 一样的干净状态。与 ``exit`` 的区别正在于此：游戏必须被
+        关掉，哪怕连接已经不在。
+        """
+        self._check_open()
+        logger.info("大型任务已停止，立即退出游戏")
+        if self._client.connected:
+            try:
+                with self._service_errors():
+                    self._client.terminate()
+            finally:
+                self._client.close()
         _quit_game()
 
 

@@ -180,6 +180,17 @@ class PlayToolsConnection:
             # A held finger blocks every later input, so release regardless.
             self._send_touch(payloads[-1])
 
+    def motion(self, phase: int, point: tuple[int, int]) -> None:
+        """Send one touch phase on its own, without pacing.
+
+        Unlike ``swipe`` this starts no gesture of its own: BEGAN leaves the
+        contact held down until a later call delivers ENDED, mirroring the
+        Android behaviour where the pressed state survives between separate
+        ``input motionevent`` commands. The caller owns the timing.
+        """
+        x, y = point
+        self._send_touch(encode_touch(phase, x, y, 0))
+
     def terminate(self) -> None:
         """Ask the service to stop the game; the connection is left open.
 
