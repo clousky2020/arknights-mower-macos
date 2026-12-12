@@ -237,6 +237,25 @@ def build_window_title(instance_name, port):
     return f"mower@{port}"
 
 
+def game_instance_label(conf):
+    """从配置派生“游戏实例”短标签，用于区分多开时每个 Mower 实际驱动哪个实例。
+
+    多开的两个 Mower 网页端口、甚至登录邮箱都可能相同，唯一稳定区分的是各自
+    驱动的游戏端点：PlayCover 取 PlayTools 端口，模拟器取 adb 序列号。这里把它
+    与账号邮箱拼成短标签，任一缺失即跳过、全空返回空串，从而在单账号或未配置时
+    保持窗口标题与托盘不变。
+    """
+    if conf is None:
+        return ""
+    account = (getattr(conf, "account", "") or "").strip()
+    device = getattr(conf, "device", None)
+    address = (
+        getattr(device, "last_serial", "") or getattr(conf, "adb", "") or ""
+    ).strip()
+    endpoint = address.rsplit(":", 1)[-1] if ":" in address else address
+    return " ".join(part for part in (endpoint, account) if part)
+
+
 def title_version(resource_version=None):
     """窗口标题里的版本串：软件版本后追加资源包版本号（尽力读取，失败只显示软件版本）。"""
     from arknights_mower.__init__ import __version__
@@ -950,6 +969,9 @@ def _run_desktop():
             and conf.resource_update.enable
             and conf.resource_update.auto_update
         )
+    # 多开时让窗口标题与托盘自动显示当前驱动的游戏实例（端口+账号），无需启动脚本传名。
+    if not instance_name:
+        instance_name = game_instance_label(conf)
     tray = conf.webview.tray or background or managed
     keep_running = tray or sys.platform == "darwin"
     # Keep the single file writer on every platform. macOS uses a pipe instead
