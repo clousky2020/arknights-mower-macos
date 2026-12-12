@@ -2,6 +2,20 @@
 
 Mower 是为长期运行设计的开源明日方舟脚本，支持基建动态排班、跑单、日常任务、养成材料准备和自动专精，并可调用 MAA 执行作战与大型任务。
 
+## 关于本仓库（macOS / PlayCover 优先）
+
+本仓库是 [ArkMowers/arknights-mower](https://github.com/ArkMowers/arknights-mower) 的个人 fork，**重点适配 macOS 上用 PlayCover 原生运行明日方舟**：上游对 macOS / Android 模拟器（AVD）的支持较弱（AVD 资源占用高、内存不回收），因此本 fork 转向 PlayCover，并额外支持**改 Bundle ID 双开**——在同一台 Mac 上跑两个独立实例、各配各的 Mower，互不干扰。
+
+本 fork 的差异化能力（相对上游）：
+
+- **PlayCover 后端**：经 PlayTools 走标准 1920×1080 截图与触控注入；MAA 侧用 `CompatMac` 连接预设、`MacPlayTools` 触控。
+- **双开**：第二份 app 改 `CFBundleIdentifier`（如 `com.hypergryph.arknights.dual`）+ ad-hoc 重签；每实例在 PlayCover `App Settings/<包名>.plist` 有独立 PlayTools 端口（如 1717 / 1718）。客户端虽内置反作弊（tersafe2 / RiskControl），实测不拦改包名。
+- **按实例拉起/结束**：设备配置新增 `playcover_bundle_id`，mower 据此 `open/quit/pgrep` 正确的那份 app。
+- **多实例隔离**：共用一份代码，靠 `MOWER_DATA_DIR` 区分数据；另有桌面防休眠（caffeinate）、公招/宿舍/卫戍等在 PlayCover 上的稳定性修复。
+- **AVD 作备用**：仍保留一套 AVD profile，供特殊场景兜底。
+
+运维细节、启停脚本、部署布局见 [`doc/dual-instance-runbook.md`](doc/dual-instance-runbook.md)。下文为通用源码部署说明。
+
 ## 源码部署
 
 macOS 和 Linux 虽有独立包，仍建议优先使用源码部署。以下说明适用于 Windows、Linux 和 macOS。
