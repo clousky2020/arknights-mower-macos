@@ -58,9 +58,7 @@ def _fake_macos(monkeypatch, which_result="/usr/bin/caffeinate"):
 def test_non_mac_is_noop(monkeypatch):
     monkeypatch.setattr(ka.sys, "platform", "linux")
     launched = []
-    monkeypatch.setattr(
-        ka.subprocess, "Popen", lambda *a, **k: launched.append(a)
-    )
+    monkeypatch.setattr(ka.subprocess, "Popen", lambda *a, **k: launched.append(a))
     assert ka.is_available() is False
     assert ka.system_hold() is False
     assert ka.display_hold() is False
@@ -71,9 +69,7 @@ def test_missing_caffeinate_is_noop(monkeypatch):
     monkeypatch.setattr(ka.sys, "platform", "darwin")
     monkeypatch.setattr(ka.shutil, "which", lambda _name: None)
     launched = []
-    monkeypatch.setattr(
-        ka.subprocess, "Popen", lambda *a, **k: launched.append(a)
-    )
+    monkeypatch.setattr(ka.subprocess, "Popen", lambda *a, **k: launched.append(a))
     assert ka.is_available() is False
     assert ka.system_hold() is False
     assert launched == []
@@ -94,14 +90,16 @@ def test_display_hold_argv_points_wakes(monkeypatch):
     launched = _fake_macos(monkeypatch)
     assert ka.display_hold() is True
     argv, _, _ = launched[0]
-    # -u 点亮、-d 防息屏、-t 兜底寿命
-    assert argv == [
+    # -u 点亮、-d 防息屏、-t 兜底寿命、-w 宿主进程被硬杀时随其回收
+    assert argv[:6] == [
         "/usr/bin/caffeinate",
         "-u",
         "-d",
         "-t",
         str(ka._DISPLAY_MAX_SECONDS),
+        "-w",
     ]
+    assert argv[6] == str(os.getpid())
 
 
 def test_hold_is_idempotent(monkeypatch):
@@ -160,8 +158,10 @@ def test_second_hold_after_process_died_resawns(monkeypatch):
     monkeypatch.setattr(
         ka.subprocess,
         "Popen",
-        lambda argv, **k: (launched.append((argv, k, DeadThenAlive())),
-                           launched[-1][2])[1],
+        lambda argv, **k: (
+            launched.append((argv, k, DeadThenAlive())),
+            launched[-1][2],
+        )[1],
     )
     ka.system_hold()
     assert len(launched) == 1
@@ -170,7 +170,7 @@ def test_second_hold_after_process_died_resawns(monkeypatch):
     assert len(launched) == 2
 
 
-# -- 接点判定：仅 PlayCover 预设 + 开关开启时才进入/退出操作窗口 ----------------
+# -- 接点判定：屏幕层随游戏开合持放；兜底释放按预设与开关 gating ----------------
 
 
 def _make_control():
@@ -189,62 +189,43 @@ def _patch_device(monkeypatch, *, preset, prevent_sleep):
         "arknights_mower.utils.config.conf",
         SimpleNamespace(
             device=SimpleNamespace(
-                preset_id=preset, playcover_prevent_sleep=prevent_sleep
+                preset_id=preset,
+                playcover_prevent_sleep=prevent_sleep,
+                playcover_content_rect=None,
             )
         ),
     )
 
 
-def test_begin_end_for_playcover_with_switch(monkeypatch):
+def test_release_helper_gates_on_preset_and_switch(monkeypatch):
     from arknights_mower.utils.device.endpoint_identity import PLAYCOVER_PRESET
     from arknights_mower.utils.device.playcover import keepawake as k
 
     control = _make_control()
     calls = []
-    _patch_device(
-        monkeypatch, preset=PLAYCOVER_PRESET, prevent_sleep=True
-    )
     monkeypatch.setattr(k, "is_available", lambda: True)
-    monkeypatch.setattr(k, "display_hold", lambda: calls.append("hold") or True)
     monkeypatch.setattr(k, "display_release", lambda: calls.append("release"))
-    assert control._begin_playcover_keepawake() is True
-    assert calls == ["hold"]
-    control._end_playcover_keepawake(True)
-    assert calls == ["hold", "release"]
+    _patch_device(monkeypatch, preset=PLAYCOVER_PRESET, prevent_sleep=True)
+    control._release_playcover_keepawake()
+    assert calls == ["release"]
+    _patch_device(monkeypatch, preset=PLAYCOVER_PRESET, prevent_sleep=False)
+    control._release_playcover_keepawake()
+    assert calls == ["release"]
+    _patch_device(monkeypatch, preset="manual.other", prevent_sleep=True)
+    control._release_playcover_keepawake()
+    assert calls == ["release"]
 
 
-def test_begin_skipped_when_switch_off(monkeypatch):
-    from arknights_mower.utils.device.endpoint_identity import PLAYCOVER_PRESET
-    from arknights_mower.utils.device.playcover import keepawake as k
+def test_build_passes_prevent_sleep_flag(monkeypatch):
+    """设备按 profile 开关决定 launch/exit 是否挂放屏幕层防息屏。"""
+    from types import SimpleNamespace
 
-    control = _make_control()
-    calls = []
-    _patch_device(
-        monkeypatch, preset=PLAYCOVER_PRESET, prevent_sleep=False
-    )
-    monkeypatch.setattr(k, "display_hold", lambda: calls.append("hold"))
-    assert control._begin_playcover_keepawake() is False
-    assert calls == []
+    from arknights_mower.utils.device.application import PlayCoverDeviceAdapter
 
-
-def test_begin_skipped_for_non_playcover(monkeypatch):
-    from arknights_mower.utils.device.playcover import keepawake as k
-
-    control = _make_control()
-    calls = []
-    _patch_device(
-        monkeypatch, preset="manual.other", prevent_sleep=True
-    )
-    monkeypatch.setattr(k, "display_hold", lambda: calls.append("hold"))
-    assert control._begin_playcover_keepawake() is False
-    assert calls == []
-
-
-def test_end_with_flag_false_is_noop(monkeypatch):
-    from arknights_mower.utils.device.playcover import keepawake as k
-
-    control = _make_control()
-    calls = []
-    monkeypatch.setattr(k, "display_release", lambda: calls.append("release"))
-    control._end_playcover_keepawake(False)
-    assert calls == []
+    _patch_device(monkeypatch, preset="macos.playcover", prevent_sleep=False)
+    adapter = PlayCoverDeviceAdapter()
+    device = adapter._build(SimpleNamespace(adb="127.0.0.1:1717"))
+    assert device._prevent_sleep is False
+    _patch_device(monkeypatch, preset="macos.playcover", prevent_sleep=True)
+    device = adapter._build(SimpleNamespace(adb="127.0.0.1:1717"))
+    assert device._prevent_sleep is True

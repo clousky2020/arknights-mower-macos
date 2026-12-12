@@ -148,6 +148,7 @@ class PlayCoverDeviceAdapter:
         return PlayCoverDevice(
             address,
             content_rect=conf.device.playcover_content_rect or None,
+            prevent_sleep=conf.device.playcover_prevent_sleep,
         )
 
 
@@ -255,9 +256,7 @@ def create_device_control() -> "DeviceControl[Device]":
         # 系统层常驻防整机睡眠：保证调度器在非操作期不被冻结、仍能按时唤醒发起任务。
         # caffeinate 以 -w 绑定本进程，进程退出即自动回收；这里再注册一次确保显式释放。
         if config.conf.device.playcover_prevent_sleep and keepawake.system_hold():
-            shutdown.own(
-                "playcover_keepawake", keepawake.system_release, Phase.DEVICE
-            )
+            shutdown.own("playcover_keepawake", keepawake.system_release, Phase.DEVICE)
 
         return DeviceControl(
             lambda: config.conf,
@@ -1007,17 +1006,13 @@ class DeviceControl(Generic[D]):
             and keepawake.is_available()
         )
 
-    def _begin_playcover_keepawake(self) -> bool:
-        """进入操作窗口：点亮并保持 PlayCover 屏幕不被息屏。返回是否实际持有。"""
+    def _release_playcover_keepawake(self) -> None:
+        """会话收尾兜底：设备关闭路径没走到时，也要允许屏幕恢复自然休眠。
+
+        正常的持有/释放发生在 ``PlayCoverDevice`` 的 launch/exit 处（游戏开着才
+        防息屏），这里只兜住异常结束、开关中途关闭等没经过设备退出的收尾。
+        """
         if not self._playcover_keepawake_enabled():
-            return False
-        from arknights_mower.utils.device.playcover import keepawake
-
-        return keepawake.display_hold()
-
-    def _end_playcover_keepawake(self, active: bool) -> None:
-        """离开操作窗口：结束防息屏，允许屏幕自然休眠。"""
-        if not active:
             return
         from arknights_mower.utils.device.playcover import keepawake
 
@@ -1042,16 +1037,15 @@ class DeviceControl(Generic[D]):
         self._run_active = True
         self._defer_cancel_close = defer_cancel_close
         self._run_authorization = preparation_serial
-        keepawake_window = self._begin_playcover_keepawake()
         try:
             yield
         finally:
             self._run_authorization = None
             self._run_active = False
             self._defer_cancel_close = False
-            self._end_playcover_keepawake(keepawake_window)
             if not self.shutdown_requested:
                 self.close()
+            self._release_playcover_keepawake()
 
     def start(
         self, *, connection_retries: int = 3, preparation_serial: str | None = None

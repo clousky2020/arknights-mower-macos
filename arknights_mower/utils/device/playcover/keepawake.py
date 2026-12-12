@@ -10,9 +10,11 @@ PlayTools 截的是 PlayCover 窗口的实时渲染帧：显示器一旦因空�
   阻止空闲整机睡眠，保证调度器在非操作期不被冻结、到点还能自己发起任务；``-w`` 让
   caffeinate 监视本进程，无论正常退出还是被强杀都自动结束，不留孤儿。它不阻止显示器
   睡眠。
-- 屏幕层（``display_hold``）：``caffeinate -u -d -t <上限>``，只在一次操作窗口内持有，
-  ``-u`` 点亮已息屏的显示器、``-d`` 在窗口期间阻止再次息屏、``-t`` 兜底防止进程泄漏后
-  永久亮屏；窗口结束 ``display_release`` 主动结束该进程，屏幕按系统空闲策略自然休眠。
+- 屏幕层（``display_hold``）：``caffeinate -u -d -t <上限>``，随游戏的开合持有——
+  ``PlayCoverDevice.launch()`` 成功后取得、``exit()``/``exit_after_task_stop()`` 关游戏后
+  释放（``DeviceControl.run()`` 收尾另有一次兜底释放）。``-u`` 点亮已息屏的显示器、
+  ``-d`` 在游戏开启期间阻止再次息屏、``-t`` 兜底防止进程泄漏后永久亮屏；游戏关闭后
+  屏幕按系统空闲策略自然休眠，下个任务窗口再被 ``-u`` 点亮。
 
 非 macOS 或 ``caffeinate`` 不存在时全部退化为空操作，绝不影响 ADB 后端分支。选择
 caffeinate 而非直接调 IOPMAssertion，是因为在本机当前环境 ctypes 建电源断言会段错误，
@@ -121,10 +123,18 @@ def system_release() -> None:
 
 
 def display_hold() -> bool:
-    """进入操作窗口：点亮显示器并在窗口期间阻止息屏。窗口结束应 ``display_release``。"""
-    held = _spawn("display", ["-u", "-d", "-t", str(_DISPLAY_MAX_SECONDS)])
+    """游戏开启期防息屏：点亮显示器并阻止再次息屏。关游戏时应 ``display_release``。
+
+    ``-w <本进程pid>`` 是硬保险：宿主即使被 SIGKILL、不走任何收尾回调，
+    caffeinate 也会随之结束，不留孤儿（2026-12-12 实测旧接线被 kill 后确曾
+    留下无人释放的显示断言）。
+    """
+    held = _spawn(
+        "display",
+        ["-u", "-d", "-t", str(_DISPLAY_MAX_SECONDS), "-w", str(os.getpid())],
+    )
     if held:
-        logger.info("已进入防息屏操作窗口（点亮并阻止显示器睡眠）")
+        logger.info("游戏已开启：点亮并阻止显示器睡眠")
     return held
 
 

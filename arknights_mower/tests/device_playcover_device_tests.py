@@ -91,9 +91,12 @@ def no_game_process(monkeypatch):
 
 
 def build_device(
-    size=(2560, 1440), rect=None
+    size=(2560, 1440), rect=None, prevent_sleep=False
 ) -> tuple[PlayCoverDevice, RecordingClient]:
-    device = PlayCoverDevice("127.0.0.1:1717", content_rect=rect)
+    """默认关闭防休眠钩子，避免普通用例真的拉起 caffeinate。"""
+    device = PlayCoverDevice(
+        "127.0.0.1:1717", content_rect=rect, prevent_sleep=prevent_sleep
+    )
     client = RecordingClient(size=size)
     device._client = client
     return device, client
@@ -562,6 +565,74 @@ class TestConnectionLifecycle:
         with pytest.raises(RuntimeError):
             device.exit_after_task_stop()
 
+
+class TestKeepawakeLifecycle:
+    """屏幕层防息屏随游戏开合：launch 成功持有，关游戏释放。"""
+
+    def _spy(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(
+            playcover_device.keepawake,
+            "display_hold",
+            lambda: calls.append("hold") or True,
+        )
+        monkeypatch.setattr(
+            playcover_device.keepawake,
+            "display_release",
+            lambda: calls.append("release"),
+        )
+        return calls
+
+    def test_launch_cold_start_holds_display(self, monkeypatch):
+        calls = self._spy(monkeypatch)
+        device, _ = build_device(prevent_sleep=True)
+        device.launch()
+        assert calls == ["hold"]
+
+    def test_launch_reuse_connected_holds_display(self, monkeypatch):
+        calls = self._spy(monkeypatch)
+        device, _ = build_device(prevent_sleep=True)
+        device.connect()
+        device.launch()
+        assert calls == ["hold"]
+
+    def test_launch_failure_does_not_hold(self, monkeypatch):
+        calls = self._spy(monkeypatch)
+        device, client = build_device(prevent_sleep=True)
+        device.launch_timeout = 0.05
+
+        def refuse():
+            raise PlayToolsError("连接被拒绝")
+
+        client.connect = refuse
+        with pytest.raises(DeviceUnavailable):
+            device.launch()
+        assert calls == []
+
+    def test_exit_releases_display(self, monkeypatch):
+        calls = self._spy(monkeypatch)
+        device, _ = build_device(prevent_sleep=True)
+        device.connect()
+        device.exit()
+        assert calls == ["release"]
+
+    def test_exit_after_task_stop_releases_display(self, monkeypatch):
+        calls = self._spy(monkeypatch)
+        device, _ = build_device(prevent_sleep=True)
+        device.connect()
+        device.exit_after_task_stop()
+        assert calls == ["release"]
+
+    def test_prevent_sleep_false_skips_every_hook(self, monkeypatch):
+        calls = self._spy(monkeypatch)
+        device = PlayCoverDevice("127.0.0.1:1717", prevent_sleep=False)
+        device._client = RecordingClient()
+        device.launch()
+        device.exit()
+        device.connect()
+        device.exit_after_task_stop()
+        assert calls == []
+
     def test_launch_reuses_a_game_that_is_still_starting(self, monkeypatch):
         """A window opened a moment ago has no service yet; that is not a dead one."""
         quit_game = MagicMock()
@@ -756,7 +827,14 @@ class TestPlayCoverDeviceAdapter:
         from arknights_mower.utils import config
         from arknights_mower.utils.device.application import PlayCoverDeviceAdapter
 
-        profile = type("Profile", (), {"playcover_content_rect": [0, 0, 2560, 1440]})()
+        profile = type(
+            "Profile",
+            (),
+            {
+                "playcover_content_rect": [0, 0, 2560, 1440],
+                "playcover_prevent_sleep": False,
+            },
+        )()
         monkeypatch.setattr(
             config, "conf", type("Conf", (), {"device": profile})(), raising=False
         )
@@ -768,7 +846,11 @@ class TestPlayCoverDeviceAdapter:
         from arknights_mower.utils import config
         from arknights_mower.utils.device.application import PlayCoverDeviceAdapter
 
-        profile = type("Profile", (), {"playcover_content_rect": []})()
+        profile = type(
+            "Profile",
+            (),
+            {"playcover_content_rect": [], "playcover_prevent_sleep": False},
+        )()
         monkeypatch.setattr(
             config, "conf", type("Conf", (), {"device": profile})(), raising=False
         )
@@ -779,7 +861,11 @@ class TestPlayCoverDeviceAdapter:
         from arknights_mower.utils import config
         from arknights_mower.utils.device.application import PlayCoverDeviceAdapter
 
-        profile = type("Profile", (), {"playcover_content_rect": []})()
+        profile = type(
+            "Profile",
+            (),
+            {"playcover_content_rect": [], "playcover_prevent_sleep": False},
+        )()
         monkeypatch.setattr(
             config, "conf", type("Conf", (), {"device": profile})(), raising=False
         )
@@ -790,7 +876,11 @@ class TestPlayCoverDeviceAdapter:
         from arknights_mower.utils import config
         from arknights_mower.utils.device.application import PlayCoverDeviceAdapter
 
-        profile = type("Profile", (), {"playcover_content_rect": []})()
+        profile = type(
+            "Profile",
+            (),
+            {"playcover_content_rect": [], "playcover_prevent_sleep": False},
+        )()
         monkeypatch.setattr(
             config, "conf", type("Conf", (), {"device": profile})(), raising=False
         )
@@ -817,7 +907,11 @@ class TestPlayCoverDeviceAdapter:
         from arknights_mower.utils import config
         from arknights_mower.utils.device.application import PlayCoverDeviceAdapter
 
-        profile = type("Profile", (), {"playcover_content_rect": []})()
+        profile = type(
+            "Profile",
+            (),
+            {"playcover_content_rect": [], "playcover_prevent_sleep": False},
+        )()
         monkeypatch.setattr(
             config, "conf", type("Conf", (), {"device": profile})(), raising=False
         )

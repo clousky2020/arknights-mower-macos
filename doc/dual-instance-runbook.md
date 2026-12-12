@@ -55,7 +55,7 @@ for p in $(pgrep -f webview_ui.py); do echo "$p: $(ps eww -p $p 2>/dev/null | tr
 ## 四、账号 2 当前运行状态（留档时点）
 
 - 账号 2 自 17:01 起与账号 1 共用主检出 `mac-avd` 运行（旧 worktree 部署退役）。
-- 防休眠已由 keepawake 代码自动管理，无需手动挂 caffeinate：系统层 `caffeinate -i -s -w <账号2主进程pid>` 常驻（账号 2 存活期间整机不自动睡眠），操作窗口内另有 `caffeinate -u -d -t 43200`（窗口结束自动释放、允许息屏）；核对命令 `pgrep -fl caffeinate`。要停用改 conf `playcover_prevent_sleep: false` 后重启。
+- 防休眠已由 keepawake 代码自动管理，无需手动挂 caffeinate。两层寿命不同：**系统层** `caffeinate -i -s -w <账号2主进程pid>` 随进程常驻（账号 2 存活期间整机不自动睡眠）；**屏幕层** `caffeinate -u -d -t 43200 -w <pid>` 随游戏开合——`launch()` 成功后持有（点亮+防息屏），游戏被空闲策略或任务收尾关闭时释放，休息期允许自然息屏，下个任务窗口自动再点亮。核对命令 `pgrep -fl caffeinate`：休息期应只剩 `-i -s` 那条；`-u -d` 残留说明释放路径断了。要停用改 conf `playcover_prevent_sleep: false` 后重启。
 - MAA 肉鸽偶发「任务出错：自动肉鸽」（卡在招募组合页），MAA 侧问题，会自动恢复，无需处理。
 - 遗留：信赖收取不及时——账号 2 跑单间隔短，队列几乎一直有任务，收集流程轮不到。用户已接受现状，不改。
 - 遗留：`room_scroll_recovery_tests.py` 4 个失败在纯上游 alpha 也失败，与本分支无关（已验证基线）。

@@ -20,7 +20,7 @@ from typing import Iterable
 import cv2
 import numpy as np
 
-from arknights_mower.utils.device.playcover import geometry
+from arknights_mower.utils.device.playcover import geometry, keepawake
 from arknights_mower.utils.device.playcover.client import (
     PlayToolsConnection,
     PlayToolsError,
@@ -77,9 +77,11 @@ class PlayCoverDevice:
         content_rect: ContentRect | tuple[int, int, int, int] | None = None,
         adb_bin: str = "",
         launch_timeout: float = DEFAULT_LAUNCH_TIMEOUT,
+        prevent_sleep: bool = True,
     ) -> None:
         self.address = address
         self._client = PlayToolsConnection(address)
+        self._prevent_sleep = prevent_sleep
         self._content_rect = (
             _coerce_rect(content_rect) if content_rect is not None else None
         )
@@ -461,10 +463,21 @@ class PlayCoverDevice:
 
     # -- application lifecycle ---------------------------------------------
 
+    def _hold_display(self) -> None:
+        """游戏在跑：点亮显示器并阻止息屏（截图依赖窗口实时渲染）。"""
+        if self._prevent_sleep:
+            keepawake.display_hold()
+
+    def _release_display(self) -> None:
+        """游戏已关：允许屏幕按空闲策略自然休眠，下个任务窗口再点亮。"""
+        if self._prevent_sleep:
+            keepawake.display_release()
+
     def launch(self) -> None:
         """Start the game and wait for the service to accept connections."""
         self._check_open()
         if self._client.connected:
+            self._hold_display()
             return
         # A running game is not necessarily a dead one: PlayTools only starts
         # listening once the game reaches its first frame, so a window that was
@@ -510,6 +523,7 @@ class PlayCoverDevice:
                 time.sleep(LAUNCH_POLL_SECONDS)
                 continue
             logger.debug("重开游戏后第 %d 次连接成功", attempt)
+            self._hold_display()
             return
         logger.warning(
             "重开游戏后 %.0f 秒内未能连接 %s，共尝试 %d 次，最后一次错误：%s",
@@ -610,6 +624,7 @@ class PlayCoverDevice:
         finally:
             self._client.close()
         _quit_game()
+        self._release_display()
 
     def exit_after_task_stop(self) -> None:
         """停止大型任务后关闭当前游戏，不重连或重新启动设备。
@@ -629,6 +644,7 @@ class PlayCoverDevice:
             finally:
                 self._client.close()
         _quit_game()
+        self._release_display()
 
 
 def _is_silent_failure(exc: Exception) -> bool:
