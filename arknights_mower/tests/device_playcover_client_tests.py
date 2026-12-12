@@ -274,6 +274,49 @@ class TestTouch:
                 with pytest.raises(ValueError, match="至少需要一个点"):
                     connection.swipe([])
 
+    def test_swipe_timed_paces_each_segment(self):
+        """每段只花自己那份预算：首段 400ms 摊到其跳数，尾段 0ms 不再加时。"""
+        points = [(0, 0), (96, 0), (96, 10)]
+        with FakeService() as service:
+            with open_connection(service.address) as connection:
+                start = time.monotonic()
+                connection.swipe_timed(points, [400, 0])
+                elapsed = time.monotonic() - start
+        phases = [payload[0] for payload in service.payloads]
+        assert phases[0] == 0 and phases[-1] == 3
+        assert all(phase == 1 for phase in phases[1:-1])
+        assert 0.4 <= elapsed < 0.9
+        last = service.payloads[-1]
+        assert struct.unpack(">HH", last[1:5]) == (96, 10)
+
+    def test_swipe_timed_releases_even_when_a_move_fails(self):
+        points = [(0, 0), (96, 0)]
+        with FakeService() as service:
+            connection = PlayToolsConnection(service.address)
+            connection.connect()
+            sent = []
+            real_send = connection._send_touch
+
+            def flaky(payload):
+                sent.append(payload[0])
+                if payload[0] == 1 and sent.count(1) == 2:
+                    raise PlayToolsTimeout("模拟中途失败")
+                real_send(payload)
+
+            connection._send_touch = flaky
+            try:
+                with pytest.raises(PlayToolsTimeout):
+                    connection.swipe_timed(points, [60])
+            finally:
+                connection.close()
+        assert sent[-1] == 3
+
+    def test_swipe_timed_rejects_mismatched_segments(self):
+        with FakeService() as service:
+            with open_connection(service.address) as connection:
+                with pytest.raises(ValueError, match="分段时长数量"):
+                    connection.swipe_timed([(0, 0), (10, 0), (20, 0)], [100])
+
     def test_motion_phases_span_separate_calls(self):
         """BEGAN 跨调用保持按住，直到后续调用送达 ENDED。"""
         with FakeService() as service:

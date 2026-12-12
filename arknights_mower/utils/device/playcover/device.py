@@ -435,13 +435,24 @@ class PlayCoverDevice:
             raise ValueError("手势至少需要一个点")
         window_points = geometry.gesture_to_window(points, self.content_rect)
         total = sum(float(value) for value in durations) / 1000.0
-        if total <= 0:
-            total = 0.1
+        nominal = total if total > 0 else 0.1
         frame = None
         if capture:
             frame = self.screencap(recover=False)
         with self._service_errors():
-            self._client.swipe(window_points, duration=total)
+            # 分段时长与相邻路径点一一对应时按段回放：无惯性慢收尾的滑动若被
+            # 匀速重放，抬手瞬间仍带着满速，iOS 滚动列表会持续惯性漂移。
+            # 全零时长没有预算可摊，走名义时长的匀速路径。
+            if (
+                total > 0
+                and len(window_points) == len(points)
+                and len(durations) == len(points) - 1
+            ):
+                self._client.swipe_timed(
+                    window_points, [float(value) for value in durations]
+                )
+            else:
+                self._client.swipe(window_points, duration=nominal)
         if up_wait > 0:
             time.sleep(up_wait / 1000.0)
         return frame

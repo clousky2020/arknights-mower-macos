@@ -25,6 +25,7 @@ from arknights_mower.utils.device.playcover.protocol import (
     HANDSHAKE_RESPONSE,
     ProtocolError,
     ShortRead,
+    TouchPhase,
     VersionRejected,
     check_screencap_length,
     decode_handshake,
@@ -34,6 +35,7 @@ from arknights_mower.utils.device.playcover.protocol import (
     encode_request,
     encode_touch,
     iter_touch_points,
+    subdivide_path,
 )
 
 DEFAULT_HANDSHAKE_TIMEOUT = 1.5
@@ -190,6 +192,49 @@ class PlayToolsConnection:
         """
         x, y = point
         self._send_touch(encode_touch(phase, x, y, 0))
+
+    def swipe_timed(
+        self,
+        points: list[tuple[int, int]],
+        durations_ms: list[float],
+    ) -> None:
+        """Replay a gesture with one duration budget per waypoint segment.
+
+        ``swipe`` paces the whole path uniformly, which turns a deliberately
+        slow-ended ``no-inertia`` drag into a constant-speed flick: iOS scroll
+        views keep coasting after release and the screen never settles. Here
+        each segment's hops share only that segment's time, so the entry and
+        exit legs stay slow and the release velocity approaches zero. As with
+        ``swipe``, the release is sent even when a mid-path send fails.
+        """
+        if len(points) < 2:
+            raise ValueError("手势至少需要两个路径点")
+        if len(durations_ms) != len(points) - 1:
+            raise ValueError("分段时长数量必须比路径点少一")
+        legs = []
+        for start, end, ms in zip(points, points[1:], durations_ms):
+            hops = subdivide_path([tuple(start), tuple(end)])[1:]
+            budget = max(float(ms), 0.0) / 1000.0
+            legs.append((hops, budget))
+        try:
+            first = points[0]
+            self._send_touch(encode_touch(TouchPhase.BEGAN, first[0], first[1], 0))
+            for index, (hops, budget) in enumerate(legs):
+                last_leg = index == len(legs) - 1
+                # The release payload carries the final position, so the last
+                # hop of the final leg is not sent as a separate move.
+                moves = hops[:-1] if last_leg and hops else hops
+                step = budget / max(len(moves), 1)
+                for x, y in moves:
+                    self._send_touch(encode_touch(TouchPhase.MOVED, x, y, 0))
+                    if step > 0:
+                        time.sleep(step)
+                if not moves and last_leg:
+                    if budget > 0:
+                        time.sleep(budget)
+        finally:
+            last = points[-1]
+            self._send_touch(encode_touch(TouchPhase.ENDED, last[0], last[1], 0))
 
     def terminate(self) -> None:
         """Ask the service to stop the game; the connection is left open.

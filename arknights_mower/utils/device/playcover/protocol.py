@@ -180,6 +180,11 @@ def iter_touch_points(
     yield encode_touch(TouchPhase.ENDED, last[0], last[1], contact)
 
 
+def subdivide_path(points: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Public alias of :func:`_subdivide` for callers pacing a gesture per hop."""
+    return _subdivide(points)
+
+
 def _subdivide(points: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """Insert points so no step exceeds :data:`MAX_TOUCH_STEP` pixels."""
     if len(points) < 2:

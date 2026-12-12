@@ -30,6 +30,7 @@ class RecordingClient:
         self.taps: list[tuple[int, int]] = []
         self.swipes: list[tuple[list[tuple[int, int]], float]] = []
         self.motions: list[tuple[int, tuple[int, int]]] = []
+        self.timed_calls = 0
         self.terminated = 0
         self.connects = 0
         self.frames: list[np.ndarray] = []
@@ -63,6 +64,10 @@ class RecordingClient:
 
     def swipe(self, points, *, duration=0.5, interval=0.01):
         self.swipes.append(([tuple(p) for p in points], duration))
+
+    def swipe_timed(self, points, durations_ms):
+        self.timed_calls += 1
+        self.swipes.append(([tuple(p) for p in points], sum(durations_ms) / 1000.0))
 
     def motion(self, phase, point):
         self.motions.append((phase, tuple(point)))
@@ -155,6 +160,20 @@ class TestCoordinateMapping:
     def test_swipe_returns_none_without_capture(self):
         device, _ = build_device()
         assert device.swipe_ext([(0, 0), (10, 10)], [100], up_wait=0) is None
+
+    def test_swipe_ext_uses_segment_timed_replay(self):
+        """分段时长与路径点对齐时按段回放，保住无惯性滑动的慢收尾。"""
+        device, client = build_device()
+        device.swipe_ext([(100, 100), (800, 100), (800, 300)], [200, 140], up_wait=0)
+        assert client.timed_calls == 1
+        assert client.swipes == [([(133, 133), (1067, 133), (1067, 400)], 0.34)]
+
+    def test_swipe_ext_falls_back_when_points_deduplicated(self):
+        """重复点被换算合并后段数对不齐，退回整体匀速回放。"""
+        device, client = build_device()
+        device.swipe_ext([(100, 100), (100, 100), (500, 500)], [100, 200], up_wait=0)
+        assert client.timed_calls == 0
+        assert len(client.swipes) == 1
 
     def test_motion_events_maps_phases_and_window_pixels(self):
         """卫戍按住拖拽：相位映射 BEGAN/MOVED/ENDED，坐标走标准帧→窗口换算。"""
