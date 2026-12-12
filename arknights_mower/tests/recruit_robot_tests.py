@@ -29,9 +29,10 @@ def robot_solver(tmp_path, monkeypatch):
     solver.recruit_index = 1
     solver.agent_choose = {}
     solver.back = Mock()
-    # __new__ 绕过 __init__：补齐选标签防卡死路径依赖的字段
+    # __new__ 绕过 __init__：补齐选标签/设时长防卡死路径依赖的字段
     solver._tag_taps = {}
     solver._tag_taps_slot = None
+    solver._time_ticks = 0
     solver.normal = np.full((8, 8, 3), 200, dtype=np.uint8)
     solver.rare = np.full((8, 8, 3), 100, dtype=np.uint8)
 
@@ -388,6 +389,91 @@ def test_tag_stall_counter_clears_when_selection_lands(robot_solver):
     assert "医疗干员" not in solver._tag_taps
     assert solver.recruit_index == 2
     solver.back.assert_called_once_with()
+
+
+def test_time_reading_falls_back_to_ocr_when_templates_implausible(monkeypatch):
+    """模板读出 44 这类非法档位时走 OCR 兜底；合法档位不惊动 OCR。"""
+    solver = recruit.RecruitSolver.__new__(recruit.RecruitSolver)
+    solver.recog = SimpleNamespace(
+        gray=np.zeros((1080, 1920), dtype=np.uint8),
+        img=np.zeros((1080, 1920, 3), dtype=np.uint8),
+    )
+    monkeypatch.setattr(
+        recruit.rapidocr,
+        "initialize_ocr",
+        Mock(side_effect=AssertionError("不应重复初始化")),
+    )
+
+    def ocr(frame, **kwargs):
+        return [[[], "09", 0.99]], None
+
+    monkeypatch.setattr(recruit.rapidocr, "engine", ocr)
+    monkeypatch.setattr(
+        recruit.RecruitSolver, "_time_by_templates", Mock(return_value=44)
+    )
+    assert solver.get_recruit_time("hour") == 9
+
+    # 模板路径已给出合法值：OCR 引擎被换成会炸的桩，确认没走兜底
+    monkeypatch.setattr(
+        recruit.RecruitSolver, "_time_by_templates", Mock(return_value=5)
+    )
+    monkeypatch.setattr(recruit.rapidocr, "engine", Mock(side_effect=AssertionError))
+    assert solver.get_recruit_time("hour") == 5
+
+    # OCR 结果仍非法：返回 -1，交给防循环拍数计数
+    monkeypatch.setattr(
+        recruit.RecruitSolver, "_time_by_templates", Mock(return_value=44)
+    )
+    monkeypatch.setattr(
+        recruit.rapidocr, "engine", lambda frame, **kw: ([[[]], "4x4", 0.9], None)
+    )
+    assert solver.get_recruit_time("hour") == -1
+
+
+def test_time_adjustment_stall_reports_and_raises(robot_solver):
+    """时长读数始终够不到目标：超过上限拍数后截图报错，不再无限拨轮。"""
+    solver, _, _ = robot_solver
+    solver.scene = Mock(return_value=recruit.Scene.RECRUIT_TAGS)
+    solver.refresh = False
+    solver.tags = {1: {}}
+    solver.agent_choose = {1: {"tags": [], "level": 3, "result": [], "choosed": False}}
+    solver.find = Mock(return_value=None)
+    solver.get_ticket_number = Mock(return_value=30)
+    solver.get_recruit_time = Mock(return_value=44)
+    solver.choose_time = Mock()
+
+    for _ in range(recruit._TIME_STALL_TICKS):
+        solver.transition()
+    assert solver.choose_time.call_count == recruit._TIME_STALL_TICKS
+
+    with pytest.raises(recruit.RecognizeError, match="时长调整无响应"):
+        solver.transition()
+
+
+def test_time_reaching_target_clears_stall_counter(robot_solver):
+    """拨到目标时长后计数清零，正常走开始招募。"""
+    solver, _, _ = robot_solver
+    solver.scene = Mock(return_value=recruit.Scene.RECRUIT_TAGS)
+    solver.refresh = False
+    solver.tags = {1: {}}
+    solver.agent_choose = {1: {"tags": [], "level": 3, "result": [], "choosed": False}}
+    solver.find = Mock(return_value=None)
+    solver.get_ticket_number = Mock(return_value=30)
+    readings = {"hour": 1, "minute": 0}
+    solver.get_recruit_time = Mock(side_effect=lambda mode: readings[mode])
+    solver.choose_time = Mock(
+        side_effect=lambda now, to, mode: readings.update({mode: to})
+    )
+    solver.tap_element = Mock()
+    solver.wait_for_scene_stable = Mock(return_value=True)
+    solver._confirm_recruitment = Mock()
+
+    solver.transition()  # 读到 1:00，不符 → 计数 1，拨小时
+    assert solver._time_ticks == 1
+    solver.transition()  # 已 9:00 → 清零并开始招募
+    assert solver._time_ticks == 0
+    solver.tap_element.assert_called_once_with("recruit/start_recruit")
+    assert solver.recruit_index == 2
 
 
 @pytest.mark.parametrize("before", [0, 10, 20, 30, 40, 50])

@@ -1,5 +1,6 @@
 import lzma
 import pickle
+import re
 from itertools import combinations
 from uuid import uuid4
 
@@ -12,7 +13,7 @@ from arknights_mower.data import (
     recruit_agent,
 )
 from arknights_mower.models import noto_sans, riic_base_digits
-from arknights_mower.utils import config
+from arknights_mower.utils import config, rapidocr
 from arknights_mower.utils.csleep import MowerExit
 from arknights_mower.utils.device.device import Device
 from arknights_mower.utils.email import recruit_rarity, recruit_template, send_message
@@ -50,6 +51,10 @@ recruit_res_template, tag_template = _load_recruit_models()
 #: 选中并清零计数；超限说明点击没有落地（表单动画未结束、输入通道异常等），继续
 #: 重敲只会来回切换选中态、把时长显示带着循环，任务无限卡死。
 _TAG_STALL_TAPS = 5
+
+#: 时长读数连续与目标不符的拍数上限。正常设时长一两拍内收敛；超限说明读数或
+#: 滚轮反馈异常（如 iOS 字形导致误读），继续拨轮只会让时长来回循环。
+_TIME_STALL_TICKS = 8
 
 
 @register_resource_reload
@@ -109,6 +114,8 @@ class RecruitSolver(SceneGraphSolver):
         # 选标签防卡死：当前栏位内每个"点了仍判未选中"的标签的连续拍数。
         self._tag_taps = {}
         self._tag_taps_slot = None
+        # 设时长防循环：本栏位内时长读数连续不等于目标的拍数。
+        self._time_ticks = 0
 
         self.normal = loadres("recruit/choose_template/normal")
         self.rare = loadres("recruit/choose_template/rare")
@@ -340,6 +347,7 @@ class RecruitSolver(SceneGraphSolver):
                 if self._tag_taps_slot != self.recruit_index:
                     self._tag_taps_slot = self.recruit_index
                     self._tag_taps = {}
+                    self._time_ticks = 0
                 tag_all_choose = True
                 no_progress = {}
                 for x in choose:
@@ -397,6 +405,13 @@ class RecruitSolver(SceneGraphSolver):
                     self.get_recruit_time("hour"),
                     self.get_recruit_time("minute"),
                 ]
+
+                if now_time != recruit_time:
+                    self._time_ticks += 1
+                    if self._time_ticks > _TIME_STALL_TICKS:
+                        self._report_time_stall(now_time, recruit_time)
+                else:
+                    self._time_ticks = 0
 
                 if recruit_time[1] and now_time[0] != recruit_time[0]:
                     self.choose_time(now_time[0], recruit_time[0], mode="hour")
@@ -943,6 +958,62 @@ class RecruitSolver(SceneGraphSolver):
         elif mode == "minute":
             area = [(850, 280), (980, 400)]
 
+        value = self._time_by_templates(area, height, thres)
+        if self._time_value_ok(mode, value):
+            return value
+        # 模板读数不在合法档位（PlayCover 的 iOS 字形与安卓数字模板形状不同，
+        # 整体错位时会稳定读出 44 这类值）：用本地 rapidocr 兜底重读。安卓画面
+        # 走模板即命中合法值，不会进入这条路径。
+        return self._time_by_ocr(area, mode)
+
+    @staticmethod
+    def _time_value_ok(mode: str, value: int) -> bool:
+        if mode == "hour":
+            return 1 <= value <= 9
+        return 0 <= value <= 50 and value % 10 == 0
+
+    def _time_by_ocr(self, area, mode: str) -> int:
+        """对时长数字区做 OCR，读出合法档位值，失败返回 -1。"""
+        try:
+            if rapidocr.engine is None:
+                rapidocr.initialize_ocr()
+            (x0, y0), (x1, y1) = area
+            crop = self.recog.img[y0:y1, x0:x1]
+            crop = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+            raw = rapidocr.engine(
+                cv2.cvtColor(crop, cv2.COLOR_RGB2BGR),
+                use_det=True,
+                use_cls=False,
+                use_rec=True,
+            )
+            result = raw[0] if isinstance(raw, tuple) else raw
+            texts = "".join(
+                item[1]
+                for item in (result or [])
+                if len(item) >= 3 and isinstance(item[1], str)
+            )
+            digits = re.sub(r"\D", "", texts)
+            value = int(digits) if digits else -1
+        except Exception:
+            logger.debug("公招时长 OCR 兜底失败", exc_info=True)
+            return -1
+        return value if self._time_value_ok(mode, value) else -1
+
+    def _report_time_stall(self, now_time, recruit_time) -> None:
+        """时长读数连续无法逼近目标：留现场证据并按识别失败退出。"""
+        logger.error(
+            "%s号招募位：时长连拨 %d 拍仍未到目标（当前 %d:%02d，目标 %d:%02d），停止本次招募",
+            self.recruit_index,
+            self._time_ticks,
+            now_time[0],
+            now_time[1],
+            recruit_time[0],
+            recruit_time[1],
+            extra={"archive_screenshots": True},
+        )
+        raise RecognizeError("公招时长调整无响应")
+
+    def _time_by_templates(self, area, height: int | None, thres: int | None) -> int:
         img = cropimg(self.recog.gray, area)
         templates = noto_sans
         default_height = 28
