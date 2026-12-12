@@ -193,29 +193,41 @@ class PlayToolsConnection:
         x, y = point
         self._send_touch(encode_touch(phase, x, y, 0))
 
+    #: 抬手前在原位补发静止 MOVED 的总时长。iOS 的滚动速度按最近几个触控事件
+    #: 估算：只放慢尾段仍留有几百 px/s 的抬手速度，足以触发惯性漂移数秒；同点
+    #: 静止事件会把速度估计压到零，抬手后画面即刻停稳。
+    SETTLE_MS = 180.0
+    SETTLE_HOLDS = 3
+
     def swipe_timed(
         self,
         points: list[tuple[int, int]],
         durations_ms: list[float],
+        *,
+        settle_ms: float | None = None,
     ) -> None:
         """Replay a gesture with one duration budget per waypoint segment.
 
         ``swipe`` paces the whole path uniformly, which turns a deliberately
         slow-ended ``no-inertia`` drag into a constant-speed flick: iOS scroll
         views keep coasting after release and the screen never settles. Here
-        each segment's hops share only that segment's time, so the entry and
-        exit legs stay slow and the release velocity approaches zero. As with
-        ``swipe``, the release is sent even when a mid-path send fails.
+        each segment's hops share only that segment's time, and before the
+        release the finger holds still at the endpoint for ``settle_ms`` so
+        the velocity estimate decays to zero. As with ``swipe``, the release
+        is sent even when a mid-path send fails.
         """
         if len(points) < 2:
             raise ValueError("手势至少需要两个路径点")
         if len(durations_ms) != len(points) - 1:
             raise ValueError("分段时长数量必须比路径点少一")
+        if settle_ms is None:
+            settle_ms = self.SETTLE_MS
         legs = []
         for start, end, ms in zip(points, points[1:], durations_ms):
             hops = subdivide_path([tuple(start), tuple(end)])[1:]
             budget = max(float(ms), 0.0) / 1000.0
             legs.append((hops, budget))
+        last = points[-1]
         try:
             first = points[0]
             self._send_touch(encode_touch(TouchPhase.BEGAN, first[0], first[1], 0))
@@ -229,11 +241,17 @@ class PlayToolsConnection:
                     self._send_touch(encode_touch(TouchPhase.MOVED, x, y, 0))
                     if step > 0:
                         time.sleep(step)
-                if not moves and last_leg:
-                    if budget > 0:
-                        time.sleep(budget)
+                if not moves and last_leg and budget > 0:
+                    time.sleep(budget)
+            if settle_ms and settle_ms > 0:
+                hold = float(settle_ms) / 1000.0 / self.SETTLE_HOLDS
+                for _ in range(self.SETTLE_HOLDS):
+                    self._send_touch(
+                        encode_touch(TouchPhase.MOVED, last[0], last[1], 0)
+                    )
+                    if hold > 0:
+                        time.sleep(hold)
         finally:
-            last = points[-1]
             self._send_touch(encode_touch(TouchPhase.ENDED, last[0], last[1], 0))
 
     def terminate(self) -> None:

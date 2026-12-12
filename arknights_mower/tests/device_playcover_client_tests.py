@@ -275,7 +275,7 @@ class TestTouch:
                     connection.swipe([])
 
     def test_swipe_timed_paces_each_segment(self):
-        """每段只花自己那份预算：首段 400ms 摊到其跳数，尾段 0ms 不再加时。"""
+        """每段只花自己那份预算；抬手前原位补发静止帧把速度估计压到零。"""
         points = [(0, 0), (96, 0), (96, 10)]
         with FakeService() as service:
             with open_connection(service.address) as connection:
@@ -285,9 +285,23 @@ class TestTouch:
         phases = [payload[0] for payload in service.payloads]
         assert phases[0] == 0 and phases[-1] == 3
         assert all(phase == 1 for phase in phases[1:-1])
-        assert 0.4 <= elapsed < 0.9
+        # 400ms 主轴预算 + 180ms 静止段，允许调度误差
+        assert 0.5 <= elapsed < 1.4
+        holds = service.payloads[-4:-1]
+        for payload in holds:
+            assert struct.unpack(">HH", payload[1:5]) == (96, 10)
         last = service.payloads[-1]
         assert struct.unpack(">HH", last[1:5]) == (96, 10)
+
+    def test_swipe_timed_settle_can_be_disabled(self):
+        points = [(0, 0), (40, 0)]
+        with FakeService() as service:
+            with open_connection(service.address) as connection:
+                connection.swipe_timed(points, [20], settle_ms=0)
+        # began + 细分 moves + ended，无额外静止帧
+        assert service.payloads[-1][0] == 3
+        move_count = len(service.payloads) - 2
+        assert move_count <= 2
 
     def test_swipe_timed_releases_even_when_a_move_fails(self):
         points = [(0, 0), (96, 0)]

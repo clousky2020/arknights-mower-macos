@@ -457,7 +457,8 @@ class depotREC(SceneGraphSolver):
         return True
 
     def _wait_for_depot_page(self, deadline: float) -> np.ndarray:
-        deadline = min(deadline, monotonic() + 5)
+        # 8 秒：iOS 侧即便残留轻微漂移也应有余量停稳；安卓端通常 1 秒内命中。
+        deadline = min(deadline, monotonic() + 8)
         previous = None
         while monotonic() < deadline:
             scene = self.scene()
