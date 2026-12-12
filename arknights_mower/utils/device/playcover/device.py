@@ -12,6 +12,7 @@ PlayTools socket does not have. Inheriting it would mean carrying code paths
 that can never run and stubbing behaviours that would silently do nothing.
 """
 
+import os
 import subprocess
 import time
 from contextlib import contextmanager
@@ -43,8 +44,29 @@ LAUNCH_POLL_SECONDS = 1.0
 #: 一直 refused，说明 PlayTools 服务没起来；等满 launch_timeout（120s）只是
 #: 把两分钟浪费在一个已经死掉的服务上。游戏冷启动到第一帧通常远小于此值。
 REFUSED_CONNECT_GRACE = 45.0
-#: Bundle identifier PlayTools reports and PlayCover launches.
+#: Bundle identifier PlayTools reports and PlayCover launches. Kept as the
+#: fallback when a profile does not name its own bundle.
 GAME_BUNDLE_ID = "com.hypergryph.arknights"
+
+
+def _bundle_id() -> str:
+    """Resolve the Bundle ID this process must launch, quit and match.
+
+    A dual-open instance installs under its own Bundle ID, and PlayTools binds
+    its port per Bundle, so the process-management commands cannot be hardcoded
+    to the official package: two Mower processes each drive a different bundle.
+    This reads the running profile's ``playcover_bundle_id`` and falls back to
+    ``GAME_BUNDLE_ID`` when it is unset or no profile is loaded, keeping a
+    single-instance setup on the official package unchanged.
+    """
+    from arknights_mower.utils import config
+
+    conf = getattr(config, "conf", None)
+    profile = getattr(conf, "device", None) if conf is not None else None
+    value = (getattr(profile, "playcover_bundle_id", "") or "").strip()
+    return value or GAME_BUNDLE_ID
+
+
 #: How long ``launch`` waits for a closed game to leave the process table.
 GAME_QUIT_TIMEOUT = 30.0
 #: 退出请求无效（游戏卡在后台、锁屏界面时 ``quit`` 常常没反应）后，先 SIGTERM
@@ -667,7 +689,7 @@ def _game_pids() -> list[str]:
     """Every process id matching the game, oldest first."""
     try:
         result = subprocess.run(
-            ["pgrep", "-f", f"{GAME_BUNDLE_ID}.app/Arknights"],
+            ["pgrep", "-f", f"{_bundle_id()}.app/Arknights"],
             check=False,
             timeout=10,
             capture_output=True,
@@ -729,9 +751,10 @@ def _force_quit_game() -> bool:
 
 def _open_game() -> None:
     """Ask PlayCover to launch the game without waiting for it."""
+    bundle = _bundle_id()
     try:
         result = subprocess.run(
-            ["open", "-b", GAME_BUNDLE_ID],
+            ["open", "-b", bundle],
             check=False,
             timeout=30,
             capture_output=True,
@@ -740,13 +763,36 @@ def _open_game() -> None:
     except (OSError, subprocess.SubprocessError) as exc:
         raise DeviceUnavailable(f"无法启动游戏: {exc}") from exc
     if result.returncode != 0:
-        logger.warning(
-            "启动游戏失败，返回码 %d：%s",
+        # A dual-open instance may not be registered with LaunchServices under
+        # its own Bundle ID, so ``open -b`` fails even though the .app exists in
+        # PlayCover's directory. Launch it by path as a fallback.
+        app_path = os.path.expanduser(
+            f"~/Library/Containers/io.playcover.PlayCover/Applications/{bundle}.app"
+        )
+        logger.debug(
+            "按包名启动 %s 失败（返回码 %d：%s），改用应用路径",
+            bundle,
             result.returncode,
             (result.stderr or "").strip() or "无输出",
         )
-        return
-    logger.debug("已请求启动游戏 %s", GAME_BUNDLE_ID)
+        try:
+            fallback = subprocess.run(
+                ["open", app_path],
+                check=False,
+                timeout=30,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise DeviceUnavailable(f"无法启动游戏: {exc}") from exc
+        if fallback.returncode != 0:
+            logger.warning(
+                "按路径启动游戏失败，返回码 %d：%s",
+                fallback.returncode,
+                (fallback.stderr or "").strip() or "无输出",
+            )
+            return
+    logger.debug("已请求启动游戏 %s", bundle)
 
 
 def _quit_game() -> None:
@@ -756,9 +802,10 @@ def _quit_game() -> None:
     display name PlayCover resolves, and ``quit`` is honoured even while the
     window is behind a lock screen.
     """
+    bundle = _bundle_id()
     try:
         result = subprocess.run(
-            ["osascript", "-e", f'tell application id "{GAME_BUNDLE_ID}" to quit'],
+            ["osascript", "-e", f'tell application id "{bundle}" to quit'],
             check=False,
             timeout=30,
             capture_output=True,

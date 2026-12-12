@@ -116,6 +116,9 @@ class DeviceProfile(BaseModel):
     playcover_content_rect: list[int] = Field(default_factory=list)
     # 仅 PlayCover 后端生效：操作窗口内防息屏、进程存活期防整机睡眠（caffeinate）。
     playcover_prevent_sleep: bool = True
+    # 仅 PlayCover 后端生效：本机该实例对应的应用 Bundle ID，用于按包名拉起/结束/
+    # 查询进程。留空回退到官方包名；双开副号填改包后的独立 ID（如 …arknights.dual）。
+    playcover_bundle_id: str = ""
 
     @field_validator("playcover_content_rect")
     @classmethod
