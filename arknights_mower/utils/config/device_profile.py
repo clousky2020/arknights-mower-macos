@@ -114,6 +114,8 @@ class DeviceProfile(BaseModel):
     simulator_hotkey_delay: float = 3.0
     # PlayCover 窗口里游戏画面的位置 [x, y, w, h]；空表示按窗口尺寸推算居中矩形。
     playcover_content_rect: list[int] = Field(default_factory=list)
+    # 仅 PlayCover 后端生效：操作窗口内防息屏、进程存活期防整机睡眠（caffeinate）。
+    playcover_prevent_sleep: bool = True
 
     @field_validator("playcover_content_rect")
     @classmethod

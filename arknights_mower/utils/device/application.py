@@ -246,9 +246,18 @@ def create_device_control() -> "DeviceControl[Device]":
     if config.conf.device.preset_id == PLAYCOVER_PRESET:
         # PlayTools reaches an iOS app inside PlayCover over a TCP socket, so
         # adb preflight, discovery and preparation have nothing to inspect.
+        from arknights_mower.utils.device.playcover import keepawake
         from arknights_mower.utils.device.playcover.preflight import (
             PlayCoverPreflight,
         )
+        from arknights_mower.utils.lifecycle import Phase
+
+        # 系统层常驻防整机睡眠：保证调度器在非操作期不被冻结、仍能按时唤醒发起任务。
+        # caffeinate 以 -w 绑定本进程，进程退出即自动回收；这里再注册一次确保显式释放。
+        if config.conf.device.playcover_prevent_sleep and keepawake.system_hold():
+            shutdown.own(
+                "playcover_keepawake", keepawake.system_release, Phase.DEVICE
+            )
 
         return DeviceControl(
             lambda: config.conf,
@@ -985,6 +994,35 @@ class DeviceControl(Generic[D]):
     def serial(self) -> str:
         return self._device.device_id if self._device is not None else self._serial
 
+    def _playcover_keepawake_enabled(self) -> bool:
+        """仅当为 PlayCover 预设、开启开关且本机可用时，才启用防休眠。"""
+        from arknights_mower.utils import config
+        from arknights_mower.utils.device.playcover import keepawake
+
+        profile = getattr(config.conf, "device", None)
+        return bool(
+            profile is not None
+            and profile.preset_id == PLAYCOVER_PRESET
+            and getattr(profile, "playcover_prevent_sleep", False)
+            and keepawake.is_available()
+        )
+
+    def _begin_playcover_keepawake(self) -> bool:
+        """进入操作窗口：点亮并保持 PlayCover 屏幕不被息屏。返回是否实际持有。"""
+        if not self._playcover_keepawake_enabled():
+            return False
+        from arknights_mower.utils.device.playcover import keepawake
+
+        return keepawake.display_hold()
+
+    def _end_playcover_keepawake(self, active: bool) -> None:
+        """离开操作窗口：结束防息屏，允许屏幕自然休眠。"""
+        if not active:
+            return
+        from arknights_mower.utils.device.playcover import keepawake
+
+        keepawake.display_release()
+
     @contextmanager
     def run(
         self,
@@ -1004,12 +1042,14 @@ class DeviceControl(Generic[D]):
         self._run_active = True
         self._defer_cancel_close = defer_cancel_close
         self._run_authorization = preparation_serial
+        keepawake_window = self._begin_playcover_keepawake()
         try:
             yield
         finally:
             self._run_authorization = None
             self._run_active = False
             self._defer_cancel_close = False
+            self._end_playcover_keepawake(keepawake_window)
             if not self.shutdown_requested:
                 self.close()
 
