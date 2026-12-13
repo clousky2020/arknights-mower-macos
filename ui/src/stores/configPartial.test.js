@@ -133,20 +133,26 @@ describe('partial configuration saves', () => {
     expect(store.clue_message_board_enable).toBe(false)
   })
 
-  it('loads, keeps and saves the clue gift friend list', async () => {
-    const { data } = await setup({ clue_gift_friend_list: ['Lanota#4455'] })
-    expect(store.clue_gift_friend_list).toEqual(['Lanota#4455'])
-    expect(store.build_config().clue_gift_friend_list).toEqual(['Lanota#4455'])
+  it('loads, keeps and saves the clue gift friends', async () => {
+    const { data } = await setup({ clue_gift_friends: [{ uid: '4455', name: 'Lanota' }] })
+    expect(store.clue_gift_friends).toEqual([{ uid: '4455', name: 'Lanota' }])
+    expect(store.build_config().clue_gift_friends).toEqual([{ uid: '4455', name: 'Lanota' }])
     expect(axios.patch).not.toHaveBeenCalled()
-    store.clue_gift_friend_list = ['Lanota#4455', 'gigo64#2105']
+    store.clue_gift_friends = [
+      { uid: '4455', name: 'Lanota' },
+      { uid: '6183', name: 'Alantha' }
+    ]
     await nextTick()
     await store.flush_config_saves()
     expect(axios.patch).toHaveBeenCalledWith(expect.stringContaining('/conf'), {
-      clue_gift_friend_list: ['Lanota#4455', 'gigo64#2105']
+      clue_gift_friends: [
+        { uid: '4455', name: 'Lanota' },
+        { uid: '6183', name: 'Alantha' }
+      ]
     })
-    data.clue_gift_friend_list = []
+    data.clue_gift_friends = []
     await store.load_config()
-    expect(store.clue_gift_friend_list).toEqual([])
+    expect(store.clue_gift_friends).toEqual([])
   })
 
   it('persists all group thresholds across additions, edits, removals and reloads', async () => {

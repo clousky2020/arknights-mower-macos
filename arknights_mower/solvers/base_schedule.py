@@ -44,7 +44,7 @@ from arknights_mower.solvers.clue_credit import ClueCreditMixin
 from arknights_mower.solvers.clue_gift import (
     ClueGiftMixin,
     clue_card_number,
-    clue_gift_friend_names,
+    clue_gift_friend_uids,
 )
 from arknights_mower.solvers.credit import CreditSolver
 from arknights_mower.solvers.cultivate_depot import cultivate as cultivateDepotSolver
@@ -15151,7 +15151,7 @@ class BaseSchedulerSolver(
                     )
                     if (
                         give_away_true
-                        and not clue_gift_friend_names()
+                        and not clue_gift_friend_uids()
                         and (fast_giveaway := self.find("clue/fast_giveaway"))
                     ):
                         logger.info("快速送出线索", extra={"log_group": "clue"})

@@ -133,7 +133,7 @@ describe('task editors share one compact field language', () => {
     const html = await render(ClueTask, {
       leifeng_mode: true,
       clue_message_board_enable: false,
-      clue_gift_friend_list: ['Lanota#4455']
+      clue_gift_friends: [{ uid: '4455', name: 'Lanota' }]
     })
     expect(html).toContain('class="task-field task-field--inline"')
     expect(html).toContain('赠送多余的线索')

@@ -33,7 +33,7 @@ export const useConfigStore = defineStore('config', () => {
   const enable_party = ref(true)
   const clue_message_board_enable = ref(true)
   const leifeng_mode = ref(true)
-  const clue_gift_friend_list = ref([])
+  const clue_gift_friends = ref([])
   const free_blacklist = ref([])
   const maa_adb_path = ref('')
   const maa_enable = ref(false)
@@ -570,7 +570,10 @@ export const useConfigStore = defineStore('config', () => {
       enable_party.value = response.data.enable_party != 0
       clue_message_board_enable.value = response.data.clue_message_board_enable ?? true
       leifeng_mode.value = response.data.leifeng_mode != 0
-      clue_gift_friend_list.value = [...(response.data.clue_gift_friend_list ?? [])]
+      clue_gift_friends.value = (response.data.clue_gift_friends ?? []).map((f) => ({
+        uid: f?.uid ?? '',
+        name: f?.name ?? ''
+      }))
       free_blacklist.value =
         response.data.free_blacklist == '' ? [] : response.data.free_blacklist.split(',')
       maa_adb_path.value = response.data.maa_adb_path
@@ -819,7 +822,10 @@ export const useConfigStore = defineStore('config', () => {
       enable_party: enable_party.value ? 1 : 0,
       clue_message_board_enable: clue_message_board_enable.value,
       leifeng_mode: leifeng_mode.value ? 1 : 0,
-      clue_gift_friend_list: [...clue_gift_friend_list.value],
+      clue_gift_friends: clue_gift_friends.value.map((f) => ({
+        uid: f.uid,
+        name: f.name
+      })),
       free_blacklist: free_blacklist.value.join(','),
       maa_adb_path: maa_adb_path.value,
       maa_enable: stage_plan_enable.value && stage_plan_runner.value === 'maa' ? 1 : 0,
@@ -1226,7 +1232,7 @@ export const useConfigStore = defineStore('config', () => {
     enable_party,
     clue_message_board_enable,
     leifeng_mode,
-    clue_gift_friend_list,
+    clue_gift_friends,
     free_blacklist,
     maa_adb_path,
     maa_enable,

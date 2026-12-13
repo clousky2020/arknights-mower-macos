@@ -267,53 +267,69 @@ def test_actual_recognizer_finds_receivable_friend_on_gift_page(gift_ui, filenam
     assert solver._first_clue_recipient() == (1790, 200)
 
 
-def test_gift_friend_names_strip_star_and_blanks(monkeypatch):
+def test_gift_friend_uids_reads_configured_uids(monkeypatch):
     monkeypatch.setattr(
         clue_gift,
         "config",
         SimpleNamespace(
-            conf=SimpleNamespace(clue_gift_friend_list=[" ★A ", "", "B#1", None])
+            conf=SimpleNamespace(
+                clue_gift_friends=[
+                    {"uid": "6183", "name": "Alantha"},
+                    {"uid": "", "name": "无ID昵称"},
+                    {"uid": " 4455 ", "name": "Lanota"},
+                    None,
+                ]
+            )
         ),
     )
-    assert clue_gift.clue_gift_friend_names() == frozenset({"A", "B#1"})
+    assert clue_gift.clue_gift_friend_uids() == frozenset({"6183", "4455"})
 
 
-def test_unconfigured_gift_friend_names_is_empty(monkeypatch):
+def test_unconfigured_gift_friend_uids_is_empty(monkeypatch):
     monkeypatch.setattr(clue_gift, "config", SimpleNamespace(conf=object()))
-    assert clue_gift.clue_gift_friend_names() == frozenset()
+    assert clue_gift.clue_gift_friend_uids() == frozenset()
 
 
 @pytest.mark.parametrize(
-    "friends,expected_row",
+    "uids,expected_row",
     [
-        ({"Lanota#4455"}, 2),
-        ({"逃逃儿#0619"}, 3),
-        ({"Alantha#6183", "gigo64#2105"}, 0),
-        ({"NotExist"}, 0),
+        ({"4455"}, 2),
+        ({"0619"}, 3),
+        ({"6183", "2105"}, 0),
+        ({"9999"}, 0),
         (set(), 0),
     ],
 )
-def test_recipient_prefers_configured_friend_then_falls_back(
-    gift_ui, monkeypatch, friends, expected_row
+def test_recipient_prefers_configured_uid_then_falls_back(
+    gift_ui, monkeypatch, uids, expected_row
 ):
     solver, state = gift_ui
     state.all_rows = {0, 1, 2, 3}
-    monkeypatch.setattr(clue_gift, "clue_gift_friend_names", lambda: frozenset(friends))
+    monkeypatch.setattr(clue_gift, "clue_gift_friend_uids", lambda: frozenset(uids))
     monkeypatch.setattr(solver, "_row_clue_givable", lambda row: True)
-    names = {0: "Alantha#6183", 1: "gigo64#2105", 2: "Lanota#4455", 3: "逃逃儿#0619"}
-    monkeypatch.setattr(solver, "_clue_gift_friend_name", lambda row: names[row])
+    row_uids = {0: "6183", 1: "2105", 2: "4455", 3: "0619"}
+    monkeypatch.setattr(solver, "_clue_gift_friend_uid", lambda row: row_uids[row])
     assert solver._first_clue_recipient() == (1790, 200 + expected_row * 222)
 
 
-def test_gift_friend_name_ocr_drops_star(monkeypatch):
+@pytest.mark.parametrize(
+    "ocr_text,expected_uid",
+    [
+        (" ★Lanota#4455 ", "4455"),
+        ("Alantha#6183", "6183"),
+        ("无ID好友", ""),
+        ("", ""),
+    ],
+)
+def test_gift_friend_uid_ocr_extracts_number(monkeypatch, ocr_text, expected_uid):
     solver = ClueGiftMixin()
     solver.recog = SimpleNamespace(gray=np.zeros((1080, 1920), dtype=np.uint8))
     monkeypatch.setattr(
         rapidocr,
         "engine",
-        lambda *a, **kw: ([[None, " ★Lanota#4455 ", 0.9]], None),
+        lambda *a, **kw: ([[None, ocr_text, 0.9]], None),
     )
-    assert solver._clue_gift_friend_name(2) == "Lanota#4455"
+    assert solver._clue_gift_friend_uid(2) == expected_uid
 
 
 def test_disabled_recipient_button_is_skipped(gift_ui):
@@ -448,7 +464,7 @@ def test_gift_friend_list_disables_fast_giveaway(clue_workflow, monkeypatch):
     solver.leifeng_mode = True
     state.after_fast = 10
     monkeypatch.setattr(
-        base_schedule, "clue_gift_friend_names", lambda: frozenset({"某好友"})
+        base_schedule, "clue_gift_friend_uids", lambda: frozenset({"6183"})
     )
 
     solver.clue_new()

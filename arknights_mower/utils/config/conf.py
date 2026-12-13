@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -83,6 +84,12 @@ class CluePart(ConfModel):
         y: int = 3
         "纵坐标"
 
+    class ClueGiftFriend(ConfModel):
+        uid: str = ""
+        "好友 UID，即赠送页昵称后 # 的数字，赠送匹配以此为准"
+        name: str = ""
+        "好友昵称，仅用于界面回显，不参与匹配"
+
     maa_credit_fight: bool = True
     "信用作战开关"
     credit_fight: CreditFightConf = Field(default_factory=CreditFightConf)
@@ -93,8 +100,8 @@ class CluePart(ConfModel):
     "雷锋模式"
     clue_message_board_enable: bool = True
     "在线索流程和购物中进入会客室信息板领取信用"
-    clue_gift_friend_list: list[str] = Field(default_factory=list)
-    "赠送线索时优先送达的好友昵称列表；非空时关闭快速送出的随机赠送"
+    clue_gift_friends: list[ClueGiftFriend] = Field(default_factory=list)
+    "赠送线索时优先送达的好友名单，按 UID 精确匹配；非空时关闭快速送出的随机赠送"
     maa_mall_enable: bool = True
     "信用商店购物开关"
     maa_mall_mode: Literal["maa", "mower"] = "mower"
@@ -1280,6 +1287,17 @@ _LEGACY_KEY_MIGRATIONS = {
     "hot_update": "resource_update",
 }
 
+_LEGACY_GIFT_UID_RE = re.compile(r"#(\d+)\s*$")
+
+
+def _parse_legacy_gift_friend(entry):
+    """把旧的「昵称」赠送名单项拆成 {uid, name}；无 #UID 时 uid 留空待重导。"""
+    text = entry.strip().removeprefix("★").strip()
+    match = _LEGACY_GIFT_UID_RE.search(text)
+    if match:
+        return {"uid": match.group(1), "name": text[: match.start()].strip()}
+    return {"uid": "", "name": text}
+
 
 class Conf(
     CluePart,
@@ -1551,6 +1569,15 @@ class Conf(
             if new not in data:
                 data[new] = data[old]
             data.pop(old, None)
+        # 旧「按昵称」赠送名单迁移为「按 UID」名单：能解析出 #UID 的填入 uid，
+        # 解析不出的保留昵称、uid 置空，待用户从好友列表重新导入。
+        legacy_gift = data.pop("clue_gift_friend_list", None)
+        if legacy_gift and "clue_gift_friends" not in data:
+            data["clue_gift_friends"] = [
+                _parse_legacy_gift_friend(entry)
+                for entry in legacy_gift
+                if isinstance(entry, str) and entry.strip()
+            ]
         return data
 
     @property

@@ -387,9 +387,9 @@ describe('task status', () => {
 
 describe('clue summary gift friends', () => {
   it('reports the number of configured gift friends', () => {
-    expect(taskSummary({ clue_gift_friend_list: ['A', 'B'] }, 'clue')).toContain(
-      '指定赠送 2 人'
-    )
-    expect(taskSummary({ clue_gift_friend_list: [] }, 'clue')).not.toContain('指定赠送')
+    expect(
+      taskSummary({ clue_gift_friends: [{ uid: '1' }, { uid: '2' }] }, 'clue')
+    ).toContain('指定赠送 2 人')
+    expect(taskSummary({ clue_gift_friends: [] }, 'clue')).not.toContain('指定赠送')
   })
 })

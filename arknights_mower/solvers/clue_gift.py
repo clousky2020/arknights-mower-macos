@@ -11,22 +11,25 @@ from arknights_mower.utils.log import logger
 from arknights_mower.utils.scene import Scene
 
 
-def clue_gift_friend_names():
-    """赠送线索优先好友名单（昵称精确匹配，忽略互好友星标）。未配置时返回空。"""
+def clue_gift_friend_uids():
+    """赠送线索优先好友的 UID 集合。未配置或读取失败时返回空。"""
     try:
-        raw = getattr(config.conf, "clue_gift_friend_list", None)
+        friends = getattr(config.conf, "clue_gift_friends", None)
     except Exception:
         return frozenset()
-    if not raw:
+    if not friends:
         return frozenset()
-    names = set()
-    for entry in raw:
-        if not entry:
-            continue
-        text = str(entry).strip().removeprefix("★").strip()
-        if text:
-            names.add(text)
-    return frozenset(names)
+    uids = set()
+    for friend in friends:
+        uid = (
+            friend.get("uid")
+            if isinstance(friend, dict)
+            else getattr(friend, "uid", None)
+        )
+        uid = (uid or "").strip()
+        if uid:
+            uids.add(uid)
+    return frozenset(uids)
 
 
 BOARD_CLUE_ORIGINS = {
@@ -128,8 +131,8 @@ class ClueGiftMixin:
         orange = (hsv[..., 0] <= 30) & (hsv[..., 1] >= 170) & (hsv[..., 2] >= 150)
         return orange.mean() >= 0.5
 
-    def _clue_gift_friend_name(self, row):
-        """读取赠送页某行好友昵称；去掉「最近登录」上方昵称的互好友星标。"""
+    def _clue_gift_friend_uid(self, row):
+        """读取赠送页某行好友昵称并取出末尾 #UID；识别不到 UID 时返回空串。"""
         if self.recog.gray is None:
             return ""
         if rapidocr.engine is None:
@@ -140,11 +143,12 @@ class ClueGiftMixin:
         rows = rapidocr.engine(name_img, use_det=True, use_cls=False, use_rec=True)[0]
         if not rows:
             return ""
-        name = (rows[0][1] or "").strip()
-        return name.removeprefix("★").strip()
+        text = (rows[0][1] or "").strip()
+        match = re.search(r"#(\d+)", text)
+        return match.group(1) if match else ""
 
     def _first_clue_recipient(self):
-        """优先送给配置名单内的好友；名单内都不可送时回退到第一个可送好友。"""
+        """优先送给名单内 UID 对应的好友；名单内都不可送时回退到第一个可送好友。"""
         if self.scene() != Scene.CLUE_GIVE_AWAY:
             return None
 
@@ -154,10 +158,10 @@ class ClueGiftMixin:
         givable_rows = [row for row in range(4) if self._row_clue_givable(row)]
         if not givable_rows:
             return None
-        friends = clue_gift_friend_names()
-        if friends:
+        uids = clue_gift_friend_uids()
+        if uids:
             for row in givable_rows:
-                if self._clue_gift_friend_name(row) in friends:
+                if (uid := self._clue_gift_friend_uid(row)) and uid in uids:
                     return coordinate(row)
         return coordinate(givable_rows[0])
 

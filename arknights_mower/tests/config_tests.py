@@ -787,5 +787,28 @@ class TestConfigPersistence(unittest.TestCase):
             self.assertEqual(config_module.conf.maa_mall_mode, "mower")
 
 
+class TestClueGiftFriendMigration(unittest.TestCase):
+    def test_legacy_nickname_list_migrates_to_uid_friends(self):
+        from arknights_mower.utils.config.conf import _parse_legacy_gift_friend
+
+        conf = Conf(clue_gift_friend_list=["★Alantha#6183", "无ID好友", "Lanota #4455"])
+        self.assertEqual(
+            [(f.uid, f.name) for f in conf.clue_gift_friends],
+            [("6183", "Alantha"), ("", "无ID好友"), ("4455", "Lanota")],
+        )
+        self.assertEqual(
+            _parse_legacy_gift_friend("  ★X#12  "), {"uid": "12", "name": "X"}
+        )
+
+    def test_new_uid_list_is_not_overwritten_by_legacy(self):
+        conf = Conf(
+            clue_gift_friend_list=["Old#1"],
+            clue_gift_friends=[{"uid": "9", "name": "New"}],
+        )
+        self.assertEqual(
+            [(f.uid, f.name) for f in conf.clue_gift_friends], [("9", "New")]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
