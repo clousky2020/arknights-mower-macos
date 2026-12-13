@@ -5,10 +5,29 @@ import re
 import cv2
 import numpy as np
 
-from arknights_mower.utils import rapidocr
+from arknights_mower.utils import config, rapidocr
 from arknights_mower.utils.image import cropimg, loadres
 from arknights_mower.utils.log import logger
 from arknights_mower.utils.scene import Scene
+
+
+def clue_gift_friend_names():
+    """赠送线索优先好友名单（昵称精确匹配，忽略互好友星标）。未配置时返回空。"""
+    try:
+        raw = getattr(config.conf, "clue_gift_friend_list", None)
+    except Exception:
+        return frozenset()
+    if not raw:
+        return frozenset()
+    names = set()
+    for entry in raw:
+        if not entry:
+            continue
+        text = str(entry).strip().removeprefix("★").strip()
+        if text:
+            names.add(text)
+    return frozenset(names)
+
 
 BOARD_CLUE_ORIGINS = {
     1: (497, 228),
@@ -96,23 +115,51 @@ class ClueGiftMixin:
             self.sleep(0.5)
         return False
 
+    def _row_clue_givable(self, row):
+        """某行好友是否既带「可传递奖励」标签又有橙色赠送按钮，可被选中赠送。"""
+        label = ((1450, 228 + row * 222), (1580, 278 + row * 222))
+        if not self.find("clue/label_give_away", scope=label):
+            return False
+        button = cropimg(
+            self.recog.img,
+            ((1768, 110 + row * 222), (1835, 284 + row * 222)),
+        )
+        hsv = cv2.cvtColor(button, cv2.COLOR_RGB2HSV)
+        orange = (hsv[..., 0] <= 30) & (hsv[..., 1] >= 170) & (hsv[..., 2] >= 150)
+        return orange.mean() >= 0.5
+
+    def _clue_gift_friend_name(self, row):
+        """读取赠送页某行好友昵称；去掉「最近登录」上方昵称的互好友星标。"""
+        if self.recog.gray is None:
+            return ""
+        if rapidocr.engine is None:
+            rapidocr.initialize_ocr()
+        scope = ((860, 110 + row * 222), (1280, 190 + row * 222))
+        name_img = cropimg(self.recog.gray, scope)
+        name_img = cv2.copyMakeBorder(name_img, 48, 48, 48, 48, cv2.BORDER_REPLICATE)
+        rows = rapidocr.engine(name_img, use_det=True, use_cls=False, use_rec=True)[0]
+        if not rows:
+            return ""
+        name = (rows[0][1] or "").strip()
+        return name.removeprefix("★").strip()
+
     def _first_clue_recipient(self):
-        """只选择有传递奖励标签及橙色赠送按钮的可见好友。"""
+        """优先送给配置名单内的好友；名单内都不可送时回退到第一个可送好友。"""
         if self.scene() != Scene.CLUE_GIVE_AWAY:
             return None
-        for row in range(4):
-            label = ((1450, 228 + row * 222), (1580, 278 + row * 222))
-            if not self.find("clue/label_give_away", scope=label):
-                continue
-            button = cropimg(
-                self.recog.img,
-                ((1768, 110 + row * 222), (1835, 284 + row * 222)),
-            )
-            hsv = cv2.cvtColor(button, cv2.COLOR_RGB2HSV)
-            orange = (hsv[..., 0] <= 30) & (hsv[..., 1] >= 170) & (hsv[..., 2] >= 150)
-            if orange.mean() >= 0.5:
-                return (1790, 200 + row * 222)
-        return None
+
+        def coordinate(row):
+            return (1790, 200 + row * 222)
+
+        givable_rows = [row for row in range(4) if self._row_clue_givable(row)]
+        if not givable_rows:
+            return None
+        friends = clue_gift_friend_names()
+        if friends:
+            for row in givable_rows:
+                if self._clue_gift_friend_name(row) in friends:
+                    return coordinate(row)
+        return coordinate(givable_rows[0])
 
     def _give_one_placed_clue(self, placed):
         """快速送出后按需补送一张；未知画面或结果不重发。"""

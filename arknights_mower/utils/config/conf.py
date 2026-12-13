@@ -93,6 +93,8 @@ class CluePart(ConfModel):
     "雷锋模式"
     clue_message_board_enable: bool = True
     "在线索流程和购物中进入会客室信息板领取信用"
+    clue_gift_friend_list: list[str] = Field(default_factory=list)
+    "赠送线索时优先送达的好友昵称列表；非空时关闭快速送出的随机赠送"
     maa_mall_enable: bool = True
     "信用商店购物开关"
     maa_mall_mode: Literal["maa", "mower"] = "mower"

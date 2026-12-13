@@ -19,7 +19,12 @@ CONF_GROUPS = {
     "credit": set(
         "clue_credit_on_demand credit_fight credit_shop_by_value credit_shop_value_threshold maa_credit_fight maa_mall_blacklist maa_mall_buy maa_mall_enable maa_mall_ignore_blacklist_when_full maa_mall_mode maa_mall_only_buy_discount maa_mall_reserve_max_credit visit_friend_enable visit_friend_mode visit_friend".split()
     ),
-    "clue": {"enable_party", "leifeng_mode", "clue_message_board_enable"},
+    "clue": {
+        "enable_party",
+        "leifeng_mode",
+        "clue_message_board_enable",
+        "clue_gift_friend_list",
+    },
     "weekly_plan": set(
         "ap_fallback event_rerun maa_eat_stone maa_penguin_id maa_report_to_penguin maa_report_to_yituliu maa_stage_inventory_enable maa_stage_limit_rules maa_stage_ratio_rules maa_weekly_plan maa_yituliu_id medicine_expire_days medicine_use_all_date stage_plan_enable stage_plan_runner".split()
     ),

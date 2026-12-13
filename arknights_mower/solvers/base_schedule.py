@@ -41,7 +41,11 @@ from arknights_mower.solvers.base_mixin import (
     selection_title_matches,
 )
 from arknights_mower.solvers.clue_credit import ClueCreditMixin
-from arknights_mower.solvers.clue_gift import ClueGiftMixin, clue_card_number
+from arknights_mower.solvers.clue_gift import (
+    ClueGiftMixin,
+    clue_card_number,
+    clue_gift_friend_names,
+)
 from arknights_mower.solvers.credit import CreditSolver
 from arknights_mower.solvers.cultivate_depot import cultivate as cultivateDepotSolver
 from arknights_mower.solvers.depotREC import depotREC as DepotSolver
@@ -15145,8 +15149,10 @@ class BaseSchedulerSolver(
                         not self.leifeng_mode
                         and self.clue_count > self.clue_count_limit
                     )
-                    if give_away_true and (
-                        fast_giveaway := self.find("clue/fast_giveaway")
+                    if (
+                        give_away_true
+                        and not clue_gift_friend_names()
+                        and (fast_giveaway := self.find("clue/fast_giveaway"))
                     ):
                         logger.info("快速送出线索", extra={"log_group": "clue"})
                         self.tap(fast_giveaway)

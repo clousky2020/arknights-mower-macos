@@ -337,7 +337,10 @@ export function taskSummary(config, id, now = new Date()) {
     case 'clue':
       return joinParts(
         config.clue_message_board_enable !== false ? '领取信息板信用' : '',
-        config.leifeng_mode ? '雷锋模式' : ''
+        config.leifeng_mode ? '雷锋模式' : '',
+        config.clue_gift_friend_list?.length
+          ? `指定赠送 ${config.clue_gift_friend_list.length} 人`
+          : ''
       )
     case 'shop': {
       // 阈值等于参考值时写出对应的基建，例如“二电 0.045”。

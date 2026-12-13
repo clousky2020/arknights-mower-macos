@@ -133,6 +133,22 @@ describe('partial configuration saves', () => {
     expect(store.clue_message_board_enable).toBe(false)
   })
 
+  it('loads, keeps and saves the clue gift friend list', async () => {
+    const { data } = await setup({ clue_gift_friend_list: ['Lanota#4455'] })
+    expect(store.clue_gift_friend_list).toEqual(['Lanota#4455'])
+    expect(store.build_config().clue_gift_friend_list).toEqual(['Lanota#4455'])
+    expect(axios.patch).not.toHaveBeenCalled()
+    store.clue_gift_friend_list = ['Lanota#4455', 'gigo64#2105']
+    await nextTick()
+    await store.flush_config_saves()
+    expect(axios.patch).toHaveBeenCalledWith(expect.stringContaining('/conf'), {
+      clue_gift_friend_list: ['Lanota#4455', 'gigo64#2105']
+    })
+    data.clue_gift_friend_list = []
+    await store.load_config()
+    expect(store.clue_gift_friend_list).toEqual([])
+  })
+
   it('persists all group thresholds across additions, edits, removals and reloads', async () => {
     const { data } = await setup({ resting_threshold: 0.65, group_resting_thresholds: {} })
     axios.patch.mockImplementation(async (_url, patch) => {

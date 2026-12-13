@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from arknights_mower.solvers import clue_gift
 from arknights_mower.solvers.clue_gift import ClueGiftMixin, clue_card_number
 from arknights_mower.utils import rapidocr
 from arknights_mower.utils.csleep import MowerExit
@@ -266,6 +267,55 @@ def test_actual_recognizer_finds_receivable_friend_on_gift_page(gift_ui, filenam
     assert solver._first_clue_recipient() == (1790, 200)
 
 
+def test_gift_friend_names_strip_star_and_blanks(monkeypatch):
+    monkeypatch.setattr(
+        clue_gift,
+        "config",
+        SimpleNamespace(
+            conf=SimpleNamespace(clue_gift_friend_list=[" ★A ", "", "B#1", None])
+        ),
+    )
+    assert clue_gift.clue_gift_friend_names() == frozenset({"A", "B#1"})
+
+
+def test_unconfigured_gift_friend_names_is_empty(monkeypatch):
+    monkeypatch.setattr(clue_gift, "config", SimpleNamespace(conf=object()))
+    assert clue_gift.clue_gift_friend_names() == frozenset()
+
+
+@pytest.mark.parametrize(
+    "friends,expected_row",
+    [
+        ({"Lanota#4455"}, 2),
+        ({"逃逃儿#0619"}, 3),
+        ({"Alantha#6183", "gigo64#2105"}, 0),
+        ({"NotExist"}, 0),
+        (set(), 0),
+    ],
+)
+def test_recipient_prefers_configured_friend_then_falls_back(
+    gift_ui, monkeypatch, friends, expected_row
+):
+    solver, state = gift_ui
+    state.all_rows = {0, 1, 2, 3}
+    monkeypatch.setattr(clue_gift, "clue_gift_friend_names", lambda: frozenset(friends))
+    monkeypatch.setattr(solver, "_row_clue_givable", lambda row: True)
+    names = {0: "Alantha#6183", 1: "gigo64#2105", 2: "Lanota#4455", 3: "逃逃儿#0619"}
+    monkeypatch.setattr(solver, "_clue_gift_friend_name", lambda row: names[row])
+    assert solver._first_clue_recipient() == (1790, 200 + expected_row * 222)
+
+
+def test_gift_friend_name_ocr_drops_star(monkeypatch):
+    solver = ClueGiftMixin()
+    solver.recog = SimpleNamespace(gray=np.zeros((1080, 1920), dtype=np.uint8))
+    monkeypatch.setattr(
+        rapidocr,
+        "engine",
+        lambda *a, **kw: ([[None, " ★Lanota#4455 ", 0.9]], None),
+    )
+    assert solver._clue_gift_friend_name(2) == "Lanota#4455"
+
+
 def test_disabled_recipient_button_is_skipped(gift_ui):
     solver, state = gift_ui
     state.missing_rows = {0, 1}
@@ -389,6 +439,22 @@ def test_real_clue_workflow_runs_extra_gift_after_fast_gift(
     assert solver.clue_count == state.count
     solver.read_party_time.assert_called_once()
     solver._run_clue_shop.assert_called_once()
+
+
+def test_gift_friend_list_disables_fast_giveaway(clue_workflow, monkeypatch):
+    from arknights_mower.solvers import base_schedule
+
+    solver, state = clue_workflow
+    solver.leifeng_mode = True
+    state.after_fast = 10
+    monkeypatch.setattr(
+        base_schedule, "clue_gift_friend_names", lambda: frozenset({"某好友"})
+    )
+
+    solver.clue_new()
+
+    assert state.fast_taps == []
+    assert len(state.sent) == 1
 
 
 @pytest.mark.parametrize("stage", ["give_away", "party_time", "shopping"])

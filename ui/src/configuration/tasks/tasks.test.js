@@ -130,9 +130,15 @@ const account = (overrides = {}) => ({
 
 describe('task editors share one compact field language', () => {
   it('labels each control briefly and uses switches for on/off settings', async () => {
-    const html = await render(ClueTask, { leifeng_mode: true, clue_message_board_enable: false })
+    const html = await render(ClueTask, {
+      leifeng_mode: true,
+      clue_message_board_enable: false,
+      clue_gift_friend_list: ['Lanota#4455']
+    })
     expect(html).toContain('class="task-field task-field--inline"')
     expect(html).toContain('赠送多余的线索')
+    expect(html).toContain('指定赠送好友')
+    expect(html).toContain('data-control="NDynamicTags"')
     expect(switchState(html, '雷锋模式')).toBe('true')
     expect(switchState(html, '领取信息板信用')).toBe('false')
     expect(html).not.toContain('data-control="NCheckbox"')

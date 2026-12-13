@@ -384,3 +384,12 @@ describe('task status', () => {
     expect(taskStatus(config, 'unknown')).toBeNull()
   })
 })
+
+describe('clue summary gift friends', () => {
+  it('reports the number of configured gift friends', () => {
+    expect(taskSummary({ clue_gift_friend_list: ['A', 'B'] }, 'clue')).toContain(
+      '指定赠送 2 人'
+    )
+    expect(taskSummary({ clue_gift_friend_list: [] }, 'clue')).not.toContain('指定赠送')
+  })
+})
