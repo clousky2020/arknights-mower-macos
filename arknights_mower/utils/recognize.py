@@ -1105,6 +1105,10 @@ class Recognizer:
             "fight/use": (858, 864),
             "friend_list": (61, 306),
             "credit_visiting": (78, 220),
+            # 收取信用按钮是 63×35 的小图标，PlayCover 重采样帧上 SIFT 特征点不稳导致
+            # 特征匹配漏检（每日信用不领）。钉到固定区域走 TM_CCOEFF_NORMED 相关系数，
+            # 实机/副号相关度 0.96~0.99，稳定高于 0.9 阈值。
+            "shop_collect": ((1400, 20), (1600, 95)),
             "manufacture_product_cancel_confirm": ((500, 430), (1420, 540)),
             "manufacture_product_select": ((1150, 15), (1900, 110)),
             "manufacture_product_change_confirm": ((1190, 750), (1510, 840)),
