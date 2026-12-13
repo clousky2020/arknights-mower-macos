@@ -28,6 +28,7 @@ export const taskEditors = {
   'stage-plan': lazy(() => import('@/components/MaaWeekly.vue')),
   'event-shop': lazy(() => import('./EventShopTask.vue')),
   recruit: lazy(() => import('./RecruitTask.vue')),
+  'maa-recruit': lazy(() => import('./MaaRecruitTask.vue')),
   trust: lazy(() => import('./TrustTask.vue')),
   depot: lazy(() => import('./DepotTask.vue')),
   long: lazy(() => import('@/components/LongTasks.vue'))

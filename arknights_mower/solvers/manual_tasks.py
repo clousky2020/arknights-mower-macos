@@ -264,6 +264,10 @@ def _run_single(scheduler, kind):
     if kind == TaskTypes.RECRUIT:
         RecruitSolver(scheduler.device, scheduler.recog).run()
         scheduler.last_execution["recruit"] = datetime.now()
+    elif kind == TaskTypes.MAA_RECRUIT:
+        # 走 MAA 独立公招模块：StartUp 唤醒并回主界面后下发 Recruit 任务，
+        # 由 MAA 按参数选词、确认并用加急许可刷到上限。one_time 会 5 分钟截断，故不带。
+        return scheduler.maa_plan_solver(["StartUp", "Recruit"], manual=True)
     elif kind == TaskTypes.SKLAND:
         scheduler.skland_plan_solver()
     elif kind == TaskTypes.MAIL:

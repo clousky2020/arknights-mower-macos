@@ -234,6 +234,17 @@ const taskDefinitions = [
       '招募 招聘 公招券 启动间隔 检查间隔 三星招募阈值 五星招募策略 手动选择 自动选择 五星词条组合唯一时自动选择 保留支援机械标签 自动招募未满潜支援机械 森空岛干员缓存'
   },
   {
+    id: 'maa-recruit',
+    path: 'maa-recruit',
+    group: 'periodic',
+    title: 'MAA 公招·刷高星',
+    enable: 'maa_recruit_express_enable',
+    description: '由 MAA 自动公招刷新词条、赌高星，跟随 MAA 日常每天执行一次；与上方自研公招相互独立。',
+    keywords:
+      'MAA 公招 自动公招 刷高星 招募 加急 资深 高级资深 刷新 三星 四星 支援机械 词条 跟随 MAA 日常',
+    related: [{ title: 'MAA', to: '/settings/maa', description: 'MAA 目录与连接' }]
+  },
+  {
     id: 'trust',
     path: 'trust',
     group: 'periodic',

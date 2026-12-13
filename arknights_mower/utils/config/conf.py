@@ -560,7 +560,96 @@ class MaaPart(ConfModel):
     "要恢复的游戏主题名称"
 
 
+class MaaRecruitExpressConf(ConfModel):
+    """一键 MAA 公招的手动任务参数，按 MAA 原版复选框建模。
+
+    select/confirm 由星级勾选按 MAA 规则推导（AutoRecruitTask /
+    RecruitTaskUserControlModel）：3 星只进 confirm（触发刷新而非自动招），
+    4/5/6 星同时进 select 与 confirm；1 星无 select/confirm 通道，"手动确认 1 星"
+    即保留支援机械词条、跳过该栏。
+    """
+
+    times: int = Field(default=4, ge=1, le=512)
+    "最大招募次数（成功招募计数，刷新不计）"
+    refresh: bool = True
+    "自动刷新 3 星 Tags：某栏最优仅三星时刷新重 roll 赌高星，每栏最多 3 次"
+    expedite: bool = True
+    "自动使用加急许可：确认后立即完成领取，继续刷下一轮"
+    continue_normal: bool = False
+    "加急刷完后继续普通招募：再串一个不加急的公招任务，用剩余招募券把栏位填满（挂到招募时限自然结束）"
+    level3_time_740: bool = False
+    "3 星设置 7:40 而非 9:00"
+    preserve_robot: bool = True
+    "手动确认 1 星：保留并跳过支援机械词条的栏位，不自动招"
+    confirm_level3: bool = True
+    "自动确认 3 星"
+    confirm_level4: bool = True
+    "自动确认 4 星"
+    confirm_level5: bool = False
+    "自动确认 5 星"
+    confirm_level6: bool = False
+    "自动确认 6 星"
+    first_tags: list[str] = Field(default_factory=list)
+    "3 星首选 Tags，仅在自动确认 3 星时生效"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_first_tags(cls, values):
+        # 旧配置把 first_tags 存成逗号分隔字符串，迁移成数组。
+        if isinstance(values, dict) and isinstance(values.get("first_tags"), str):
+            values = dict(values)
+            values["first_tags"] = [
+                tag.strip() for tag in values["first_tags"].split(",") if tag.strip()
+            ]
+        return values
+
+    def maa_task_params(self) -> list[dict]:
+        """按 MAA 规则推导 select/confirm，返回要依次下发的 Recruit 任务参数列表。
+
+        默认一个任务；开启 continue_normal 且启用了加急时，追加一个不加急的普通招募
+        任务，让 MAA 在加急阶段结束后用剩余招募券把栏位填满（次数设大，靠无券自动停）。
+        """
+        select: list[int] = []
+        confirm: list[int] = []
+        # 3 星：仅进 confirm，作为刷新目标而非直接点选招募。
+        if self.confirm_level3:
+            confirm.append(3)
+        # 4/5/6 星：同时进 select 与 confirm 才会被点选并确认招募。
+        for level, chosen in (
+            (4, self.confirm_level4),
+            (5, self.confirm_level5),
+            (6, self.confirm_level6),
+        ):
+            if chosen:
+                select.append(level)
+                confirm.append(level)
+        params: dict = {
+            "enable": True,
+            "select": select,
+            "confirm": confirm,
+            "times": self.times,
+            "expedite": self.expedite,
+            "refresh": self.refresh,
+        }
+        if self.preserve_robot:
+            params["preserve_tags"] = ["支援机械"]
+        if self.level3_time_740:
+            params["recruitment_time"] = {"3": 460}
+        if first_tags := [t.strip() for t in self.first_tags if t and t.strip()]:
+            params["first_tags"] = first_tags
+        tasks = [params]
+        if self.expedite and self.continue_normal:
+            tasks.append({**params, "expedite": False, "times": 99})
+        return tasks
+
+
 class RecruitPart(ConfModel):
+    maa_recruit_express_enable: bool = False
+    "MAA 公招·刷高星：每日随 MAA 日常自动执行一次"
+    maa_recruit_express: MaaRecruitExpressConf = Field(
+        default_factory=MaaRecruitExpressConf
+    )
+    "一键 MAA 公招参数"
     recruit_enable: bool = True
     "公招开关"
     recruit_robot: bool = True

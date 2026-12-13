@@ -25153,6 +25153,8 @@ class BaseSchedulerSolver(
                 task["failed"] = True
             elif msg == 10002 and task["chain"] == "Award" and not task["failed"]:
                 completed = set(task["keys"])
+            elif msg == 10002 and task["chain"] == "Recruit" and not task["failed"]:
+                completed = set(task["keys"])
             elif msg == 20002 and task["chain"] == "Mall":
                 inner = details.get("details")
                 node = inner.get("task") if isinstance(inner, dict) else None
@@ -25951,6 +25953,16 @@ class BaseSchedulerSolver(
                 "Award",
                 [key for key in daily if params[key]],
             )
+        elif type == "Recruit":
+            # MAA 独立公招：加急任务 +（可选）普通任务依次下发，纳入每日一次守卫。
+            first_task_id = None
+            for recruit_params in config.conf.maa_recruit_express.maa_task_params():
+                task_id = self.MAA.append_task("Recruit", recruit_params)
+                if first_task_id is None:
+                    first_task_id = task_id
+            self._remember_maa_daily_task(
+                first_task_id, "Recruit", ["maa_recruit_express"]
+            )
 
     def maybe_switch_expired_activity_plan(self):
         """Apply any due plan switch and read the selected plan's growth setting."""
@@ -26058,6 +26070,7 @@ class BaseSchedulerSolver(
                 [
                     getattr(conf, "maa_mail", False),
                     getattr(conf, "maa_recruit", False),
+                    getattr(conf, "maa_recruit_express_enable", False),
                     getattr(conf, "maa_orundum", False),
                     getattr(conf, "maa_mining", False),
                     getattr(conf, "maa_specialaccess", False),
@@ -26300,6 +26313,11 @@ class BaseSchedulerSolver(
                     ):
                         tasks.append("Mall")
                     tasks.append("Award")
+                    if (
+                        getattr(conf, "maa_recruit_express_enable", False)
+                        and not self._maa_daily_done("maa_recruit_express")
+                    ):
+                        tasks.append("Recruit")
                 if "Fight" in tasks and not one_time:
                     from arknights_mower.solvers.event_rerun import run_event_rerun
 

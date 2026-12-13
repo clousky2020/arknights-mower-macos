@@ -253,6 +253,21 @@ export const useConfigStore = defineStore('config', () => {
     switch_source: ''
   })
   const maa_event_shop = ref(eventShopDefaults())
+  const maaRecruitExpressDefaults = () => ({
+    times: 4,
+    refresh: true,
+    expedite: true,
+    continue_normal: false,
+    level3_time_740: false,
+    preserve_robot: true,
+    confirm_level3: true,
+    confirm_level4: true,
+    confirm_level5: false,
+    confirm_level6: false,
+    first_tags: []
+  })
+  const maa_recruit_express = ref(maaRecruitExpressDefaults())
+  const maa_recruit_express_enable = ref(false)
   const maa_specialaccess = ref(false)
   const syncingWeeklyPlan = ref(false)
   const skipNextWeeklyPlanSync = ref(false)
@@ -776,6 +791,11 @@ export const useConfigStore = defineStore('config', () => {
       maa_mining.value = response.data.maa_mining
       maa_signinevent.value = response.data.maa_signinevent ?? false
       maa_event_shop.value = { ...eventShopDefaults(), ...(response.data.maa_event_shop ?? {}) }
+      maa_recruit_express.value = {
+        ...maaRecruitExpressDefaults(),
+        ...(response.data.maa_recruit_express ?? {})
+      }
+      maa_recruit_express_enable.value = response.data.maa_recruit_express_enable
       maa_specialaccess.value = response.data.maa_specialaccess
       await load_weekly_plan_state()
       savedConfig = configSnapshot(build_config())
@@ -982,6 +1002,8 @@ export const useConfigStore = defineStore('config', () => {
       maa_mining: maa_mining.value,
       maa_signinevent: maa_signinevent.value,
       maa_event_shop: maa_event_shop.value,
+      maa_recruit_express: maa_recruit_express.value,
+      maa_recruit_express_enable: maa_recruit_express_enable.value,
       maa_specialaccess: maa_specialaccess.value
     }
   }
@@ -1393,6 +1415,8 @@ export const useConfigStore = defineStore('config', () => {
     maa_specialaccess,
     maa_signinevent,
     maa_event_shop,
+    maa_recruit_express,
+    maa_recruit_express_enable,
     load_weekly_plan_state,
     refresh_weekly_plan_metadata,
     update_weekly_plan_active,

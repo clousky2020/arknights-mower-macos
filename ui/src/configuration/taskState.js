@@ -253,6 +253,8 @@ export function taskTiming(config, id) {
       return { cadence: '每个游戏日一次', note: '随 MAA 日常', runner: maa }
     case 'rewards':
       return { cadence: '每个游戏日一次', note: '随 MAA 日常', runner: maa }
+    case 'maa-recruit':
+      return { cadence: '每个游戏日一次', note: '随 MAA 日常', runner: maa }
     case 'stage-plan':
       return {
         cadence: every(config.maa_gap),
@@ -387,6 +389,12 @@ export function taskSummary(config, id, now = new Date()) {
           : '',
         `五星${Number(config.recruit_auto_5) === 1 ? '自动' : '手动'}选择`
       )
+    case 'maa-recruit': {
+      const stars = [3, 4, 5, 6]
+        .filter((level) => config.maa_recruit_express?.[`confirm_level${level}`])
+        .join('/')
+      return stars ? `自动确认 ${stars} 星` : '仅刷新，不自动招募'
+    }
     case 'credit-fight':
       return squadNames[Number(config.credit_fight?.squad)] ?? ''
     case 'stage-plan':
@@ -412,7 +420,7 @@ export function taskSummary(config, id, now = new Date()) {
 export function taskUsesMaa(config, id) {
   const task = findTask(id)
   if (!task) return false
-  if (['credit-fight', 'rewards', 'event-shop'].includes(task.id)) return true
+  if (['credit-fight', 'rewards', 'event-shop', 'maa-recruit'].includes(task.id)) return true
   if (task.id === 'stage-plan') return config.stage_plan_runner !== 'mower'
   if (task.id === 'long')
     return activeLongTaskTypes(config).some(

@@ -60,6 +60,7 @@ class TaskTypes(Enum):
     MAA_MALL = ("maa_Mall", "MAA信用购物", 2)
     NOT_SPECIFIC = ("", "空任务", 2)
     RECRUIT = ("recruit", "公招", 2)
+    MAA_RECRUIT = ("maa_recruit_express", "MAA公招加急消耗", 2)
     SKLAND = ("skland", "森空岛签到", 2)
     RE_ORDER = ("宿舍排序", "宿舍排序", 2)
     RELEASE_DORM = ("释放宿舍空位", "释放宿舍空位", 2)
@@ -97,6 +98,7 @@ MANUAL_TASK_TYPES = frozenset(
     {
         TaskTypes.DAILY,
         TaskTypes.RECRUIT,
+        TaskTypes.MAA_RECRUIT,
         TaskTypes.SKLAND,
         TaskTypes.MAIL,
         TaskTypes.REPORT,

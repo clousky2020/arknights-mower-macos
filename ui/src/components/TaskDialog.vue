@@ -139,6 +139,7 @@ const taskTypeOptions = [
   { label: '计划停止', value: '计划停止' },
   { label: '日常任务', value: '日常任务' },
   { label: '作战计划', value: '作战计划' },
+  { label: 'MAA公招加急消耗', value: 'MAA公招加急消耗' },
   { label: '集成战略 (MAA)', value: '集成战略 (MAA)' },
   { label: '保全派驻 (MAA)', value: '保全派驻 (MAA)' },
   { label: '生息演算 (MAA)', value: '生息演算 (MAA)' },
