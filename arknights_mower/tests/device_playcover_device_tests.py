@@ -95,6 +95,10 @@ def no_game_process(monkeypatch):
     )
 
 
+# 模块导入时（autouse 尚未把 _open_game 换成 no-op）留存真身，供启动参数用例直调。
+_REAL_OPEN_GAME = playcover_device._open_game
+
+
 def build_device(
     size=(2560, 1440), rect=None, prevent_sleep=False
 ) -> tuple[PlayCoverDevice, RecordingClient]:
@@ -756,6 +760,47 @@ class TestKeepawakeLifecycle:
         quit_game.assert_not_called()
         open_game.assert_called_once_with()
         assert client.connects == 1
+
+
+class TestLaunchBackground:
+    """``open -g`` 让游戏窗口留在用户前台工作之后，不抢焦点。"""
+
+    def _run_game(self, monkeypatch, *, background, primary_returncode=0):
+        commands = []
+
+        def record(command, **kwargs):
+            first = len(commands) == 0
+            commands.append(command)
+            return MagicMock(returncode=primary_returncode if first else 0)
+
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._bundle_id",
+            lambda: "com.hypergryph.arknights",
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._launch_background",
+            lambda: background,
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device.subprocess.run", record
+        )
+        _REAL_OPEN_GAME()
+        return commands
+
+    def test_background_launch_passes_g(self, monkeypatch):
+        (command,) = self._run_game(monkeypatch, background=True)
+        assert command[:3] == ["open", "-g", "-b"]
+        assert command[-1] == "com.hypergryph.arknights"
+
+    def test_foreground_launch_omits_g(self, monkeypatch):
+        (command,) = self._run_game(monkeypatch, background=False)
+        assert command[:2] == ["open", "-b"]
+        assert "-g" not in command
+
+    def test_path_fallback_keeps_background_flag(self, monkeypatch):
+        commands = self._run_game(monkeypatch, background=True, primary_returncode=1)
+        assert len(commands) == 2
+        assert commands[1][:2] == ["open", "-g"]
 
 
 class TestUnsupportedOperations:

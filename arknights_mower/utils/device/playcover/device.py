@@ -67,6 +67,20 @@ def _bundle_id() -> str:
     return value or GAME_BUNDLE_ID
 
 
+def _launch_background() -> bool:
+    """是否以不抢前台的方式（``open -g``）拉起游戏。
+
+    默认开启：让游戏窗口留在用户当前画面之后，不打断前台工作。无配置或读取
+    失败时按开启处理，与单实例用户「启动即置前」的老行为相反——这是有意为
+    之，因为用户可显式关掉该开关回到抢前台的行为。
+    """
+    from arknights_mower.utils import config
+
+    conf = getattr(config, "conf", None)
+    profile = getattr(conf, "device", None) if conf is not None else None
+    return bool(getattr(profile, "playcover_launch_background", True))
+
+
 #: How long ``launch`` waits for a closed game to leave the process table.
 GAME_QUIT_TIMEOUT = 30.0
 #: 退出请求无效（游戏卡在后台、锁屏界面时 ``quit`` 常常没反应）后，先 SIGTERM
@@ -763,9 +777,12 @@ def _force_quit_game() -> bool:
 def _open_game() -> None:
     """Ask PlayCover to launch the game without waiting for it."""
     bundle = _bundle_id()
+    # 后台模式下加 ``-g``：启动但不把窗口提到最前、不抢焦点。
+    bg = _launch_background()
+    head = ["open", "-g"] if bg else ["open"]
     try:
         result = subprocess.run(
-            ["open", "-b", bundle],
+            [*head, "-b", bundle],
             check=False,
             timeout=30,
             capture_output=True,
@@ -788,7 +805,7 @@ def _open_game() -> None:
         )
         try:
             fallback = subprocess.run(
-                ["open", app_path],
+                [*head, app_path],
                 check=False,
                 timeout=30,
                 capture_output=True,
