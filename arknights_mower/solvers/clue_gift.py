@@ -160,9 +160,25 @@ class ClueGiftMixin:
             return None
         uids = clue_gift_friend_uids()
         if uids:
-            for row in givable_rows:
-                if (uid := self._clue_gift_friend_uid(row)) and uid in uids:
-                    return coordinate(row)
+            observed = {row: self._clue_gift_friend_uid(row) for row in givable_rows}
+            matched = next(
+                (
+                    row
+                    for row in givable_rows
+                    if observed[row] and observed[row] in uids
+                ),
+                None,
+            )
+            logger.info(
+                "指定赠送好友 UID=%s；本页可赠送好友 UID=%s；%s",
+                "/".join(sorted(uids)),
+                {row: (observed[row] or "未识别") for row in givable_rows},
+                f"命中第 {matched} 行"
+                if matched is not None
+                else "名单内好友当前不可赠送，回退第一个",
+            )
+            if matched is not None:
+                return coordinate(matched)
         return coordinate(givable_rows[0])
 
     def _give_one_placed_clue(self, placed):
