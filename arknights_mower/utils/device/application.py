@@ -274,9 +274,16 @@ def create_device_control() -> "DeviceControl[Device]":
         from arknights_mower.utils.lifecycle import Phase
 
         # 系统层常驻防整机睡眠：保证调度器在非操作期不被冻结、仍能按时唤醒发起任务。
-        # caffeinate 以 -w 绑定本进程，进程退出即自动回收；这里再注册一次确保显式释放。
-        if config.conf.device.playcover_prevent_sleep and keepawake.system_hold():
-            shutdown.own("playcover_keepawake", keepawake.system_release, Phase.DEVICE)
+        # 全程层常驻防息屏：避免 24h 无人值守时屏幕因空闲息屏触发"立即锁屏"，使
+        # PlayCover 的 Catalyst 窗口停止渲染而陷入僵尸态。两层都以 -w 绑定本进程，
+        # 进程退出即自动回收；这里再各注册一次确保显式释放。
+        if config.conf.device.playcover_prevent_sleep:
+            if keepawake.system_hold():
+                shutdown.own(
+                    "playcover_keepawake", keepawake.system_release, Phase.DEVICE
+                )
+            if keepawake.screen_hold():
+                shutdown.own("playcover_screen", keepawake.screen_release, Phase.DEVICE)
 
         return DeviceControl(
             lambda: config.conf,

@@ -4,7 +4,7 @@ PlayTools 截的是 PlayCover 窗口的实时渲染帧：显示器一旦因空�
 渲染，截图变黑或永久超时（见 dual-instance-runbook 记录的僵尸态）。安卓模拟器走
 虚拟显示、不受物理息屏影响，所以旧后端不需要这层，只有 PlayCover 后端需要。
 
-两层 ``caffeinate`` 子进程，寿命不同：
+三类 ``caffeinate`` 子进程，寿命不同：
 
 - 系统层（``system_hold``）：``caffeinate -i -s -w <mower pid>``，随 Mower 进程常驻，
   阻止空闲整机睡眠，保证调度器在非操作期不被冻结、到点还能自己发起任务；``-w`` 让
@@ -15,6 +15,11 @@ PlayTools 截的是 PlayCover 窗口的实时渲染帧：显示器一旦因空�
   释放（``DeviceControl.run()`` 收尾另有一次兜底释放）。``-u`` 点亮已息屏的显示器、
   ``-d`` 在游戏开启期间阻止再次息屏、``-t`` 兜底防止进程泄漏后永久亮屏；游戏关闭后
   屏幕按系统空闲策略自然休眠，下个任务窗口再被 ``-u`` 点亮。
+- 全程层（``screen_hold``）：``caffeinate -u -d -t <长上限>``，与屏幕层用不同键位、
+  互不干扰，但**随 PlayCover 会话建立即取得、仅进程退出才释放**。用于 24 小时无人值守：
+  任务间隙屏幕不再息屏，也就不会被"息屏后立即锁屏"打进 Catalyst 停渲染的僵尸态（见
+  dual-instance-runbook 记录的夜间风暴）。它与屏幕层是两个独立断言，所以游戏 ``exit()``
+  释放屏幕层时不会撤销全程层；``-w`` 绑定本进程，退出即回收、不留孤儿。
 
 非 macOS 或 ``caffeinate`` 不存在时全部退化为空操作，绝不影响 ADB 后端分支。选择
 caffeinate 而非直接调 IOPMAssertion，是因为在本机当前环境 ctypes 建电源断言会段错误，
@@ -34,12 +39,17 @@ __all__ = [
     "system_release",
     "display_hold",
     "display_release",
+    "screen_hold",
+    "screen_release",
     "is_available",
 ]
 
 #: 操作窗口防息屏子进程的兜底寿命（秒）。``run()`` 结束会主动结束它，超时只是防止
 #: 进程异常退出后 caffeinate 泄漏、屏幕永久亮着；取值需覆盖一次最长任务链。
 _DISPLAY_MAX_SECONDS = 12 * 3600
+#: 全程防息屏断言的兜底寿命（秒）。它随 PlayCover 会话常驻，真正的生命周期由 ``-w`` 绑定
+#: 本进程保证（进程退出即回收）；此上限只防 -w 之外的极端泄漏，取值须覆盖长周期无人值守。
+_PROCESS_SCREEN_MAX_SECONDS = 30 * 24 * 3600
 #: 主动结束 caffeinate 时，SIGTERM 后等待退出的秒数，超时再 SIGKILL。
 _TERMINATE_GRACE = 5.0
 
@@ -141,3 +151,23 @@ def display_hold() -> bool:
 def display_release() -> None:
     """离开操作窗口：允许屏幕按空闲策略自然休眠。"""
     _terminate("display")
+
+
+def screen_hold() -> bool:
+    """全程防息屏：随 PlayCover 会话常驻，阻止空闲息屏（及随之而来的立即锁屏）。
+
+    与 ``display_hold`` 用不同键位（``screen``），因此游戏 ``exit()`` 释放屏幕层时
+    不会撤销这把全程断言；``-w`` 绑定本进程，mower 退出即自动回收，不留孤儿。
+    """
+    held = _spawn(
+        "screen",
+        ["-u", "-d", "-t", str(_PROCESS_SCREEN_MAX_SECONDS), "-w", str(os.getpid())],
+    )
+    if held:
+        logger.info("PlayCover 全程防息屏已持有（mower 运行期间屏幕不会息屏/锁屏）")
+    return held
+
+
+def screen_release() -> None:
+    """进程退出：释放全程防息屏断言，交还系统空闲策略。"""
+    _terminate("screen")

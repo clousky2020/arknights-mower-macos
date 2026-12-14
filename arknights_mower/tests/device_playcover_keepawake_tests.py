@@ -62,6 +62,7 @@ def test_non_mac_is_noop(monkeypatch):
     assert ka.is_available() is False
     assert ka.system_hold() is False
     assert ka.display_hold() is False
+    assert ka.screen_hold() is False
     assert launched == []  # 非 macOS 不启动任何进程
 
 
@@ -145,7 +146,52 @@ def test_popen_oserror_degrades(monkeypatch):
     monkeypatch.setattr(ka.subprocess, "Popen", boom)
     assert ka.system_hold() is False
     assert ka.display_hold() is False
+    assert ka.screen_hold() is False
     assert ka._procs == {}
+
+
+def test_screen_hold_argv_wakes_and_prevents_sleep(monkeypatch):
+    """全程层用 -u -d 点亮并防息屏、长 -t 兜底、-w 绑定本进程随退回收。"""
+    launched = _fake_macos(monkeypatch)
+    assert ka.screen_hold() is True
+    argv, kwargs, _ = launched[0]
+    assert argv[:6] == [
+        "/usr/bin/caffeinate",
+        "-u",
+        "-d",
+        "-t",
+        str(ka._PROCESS_SCREEN_MAX_SECONDS),
+        "-w",
+    ]
+    assert argv[6] == str(os.getpid())
+    assert kwargs.get("start_new_session") is True
+
+
+def test_screen_hold_idempotent(monkeypatch):
+    launched = _fake_macos(monkeypatch)
+    assert ka.screen_hold() is True
+    assert ka.screen_hold() is True
+    assert len(launched) == 1  # 只起一个
+
+
+def test_screen_and_display_layers_are_independent(monkeypatch):
+    """全程层与屏幕层是两个键位：游戏 exit 释放屏幕层绝不能撤销 24h 全程层。"""
+    launched = _fake_macos(monkeypatch)
+    assert ka.screen_hold() is True
+    assert ka.display_hold() is True
+    screen_proc = launched[0][2]
+    disp_proc = launched[1][2]
+    assert ka._procs["screen"] is screen_proc
+    assert ka._procs["display"] is disp_proc
+    # 关游戏：只释放屏幕层，全程层必须仍在
+    ka.display_release()
+    assert disp_proc.terminates == 1
+    assert screen_proc.terminates == 0
+    assert "screen" in ka._procs
+    # 进程退出：才释放全程层
+    ka.screen_release()
+    assert screen_proc.terminates == 1
+    assert "screen" not in ka._procs
 
 
 def test_second_hold_after_process_died_resawns(monkeypatch):
@@ -229,3 +275,80 @@ def test_build_passes_prevent_sleep_flag(monkeypatch):
     _patch_device(monkeypatch, preset="macos.playcover", prevent_sleep=True)
     device = adapter._build(SimpleNamespace(adb="127.0.0.1:1717"))
     assert device._prevent_sleep is True
+
+
+def test_create_control_acquires_process_screen_hold(monkeypatch):
+    """PlayCover 会话建立且开启防休眠时，除系统层外还要取得全程防息屏并注册退出释放。"""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from arknights_mower.utils.device import application as app
+    from arknights_mower.utils.device.endpoint_identity import PLAYCOVER_PRESET
+    from arknights_mower.utils.device.playcover import keepawake as k
+    from arknights_mower.utils.lifecycle import shutdown as sl
+
+    calls = []
+    monkeypatch.setattr(app, "DeviceControl", MagicMock())
+    monkeypatch.setattr(
+        "arknights_mower.utils.device.playcover.preflight.PlayCoverPreflight",
+        MagicMock(),
+    )
+    monkeypatch.setattr(k, "system_hold", lambda: calls.append("system") or True)
+    monkeypatch.setattr(k, "screen_hold", lambda: calls.append("screen") or True)
+    registered = []
+    monkeypatch.setattr(
+        sl, "own", lambda name, fn, *a, **kw: registered.append(name)
+    )
+    monkeypatch.setattr(
+        "arknights_mower.utils.config.conf",
+        SimpleNamespace(
+            device=SimpleNamespace(
+                preset_id=PLAYCOVER_PRESET,
+                playcover_prevent_sleep=True,
+                playcover_content_rect=None,
+            )
+        ),
+    )
+    monkeypatch.delenv("MOWER_ANDROID", raising=False)
+
+    app.create_device_control()
+
+    assert calls == ["system", "screen"]
+    assert "playcover_keepawake" in registered
+    assert "playcover_screen" in registered
+
+
+def test_create_control_skips_screen_hold_when_switch_off(monkeypatch):
+    """关闭 playcover_prevent_sleep 时，全程层与系统层都不取得。"""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from arknights_mower.utils.device import application as app
+    from arknights_mower.utils.device.endpoint_identity import PLAYCOVER_PRESET
+    from arknights_mower.utils.device.playcover import keepawake as k
+    from arknights_mower.utils.lifecycle import shutdown as sl
+
+    calls = []
+    monkeypatch.setattr(app, "DeviceControl", MagicMock())
+    monkeypatch.setattr(
+        "arknights_mower.utils.device.playcover.preflight.PlayCoverPreflight",
+        MagicMock(),
+    )
+    monkeypatch.setattr(k, "system_hold", lambda: calls.append("system") or True)
+    monkeypatch.setattr(k, "screen_hold", lambda: calls.append("screen") or True)
+    monkeypatch.setattr(sl, "own", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "arknights_mower.utils.config.conf",
+        SimpleNamespace(
+            device=SimpleNamespace(
+                preset_id=PLAYCOVER_PRESET,
+                playcover_prevent_sleep=False,
+                playcover_content_rect=None,
+            )
+        ),
+    )
+    monkeypatch.delenv("MOWER_ANDROID", raising=False)
+
+    app.create_device_control()
+
+    assert calls == []
