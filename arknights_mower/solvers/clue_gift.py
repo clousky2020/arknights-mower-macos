@@ -131,8 +131,8 @@ class ClueGiftMixin:
         orange = (hsv[..., 0] <= 30) & (hsv[..., 1] >= 170) & (hsv[..., 2] >= 150)
         return orange.mean() >= 0.5
 
-    def _clue_gift_friend_uid(self, row):
-        """读取赠送页某行好友昵称并取出末尾 #UID；识别不到 UID 时返回空串。"""
+    def _clue_gift_friend_text(self, row):
+        """读取赠送页某行好友昵称的原始 OCR 文本（含 #UID）；识别不到返回空串。"""
         if self.recog.gray is None:
             return ""
         if rapidocr.engine is None:
@@ -143,7 +143,11 @@ class ClueGiftMixin:
         rows = rapidocr.engine(name_img, use_det=True, use_cls=False, use_rec=True)[0]
         if not rows:
             return ""
-        text = (rows[0][1] or "").strip()
+        return (rows[0][1] or "").strip()
+
+    @staticmethod
+    def _clue_gift_uid_from_text(text):
+        """从好友昵称文本取出 #UID 数字；没有则返回空串。"""
         match = re.search(r"#(\d+)", text)
         return match.group(1) if match else ""
 
@@ -160,19 +164,20 @@ class ClueGiftMixin:
             return None
         uids = clue_gift_friend_uids()
         if uids:
-            observed = {row: self._clue_gift_friend_uid(row) for row in givable_rows}
+            texts = {row: self._clue_gift_friend_text(row) for row in givable_rows}
             matched = next(
                 (
                     row
                     for row in givable_rows
-                    if observed[row] and observed[row] in uids
+                    if (uid := self._clue_gift_uid_from_text(texts[row]))
+                    and uid in uids
                 ),
                 None,
             )
             logger.info(
-                "指定赠送好友 UID=%s；本页可赠送好友 UID=%s；%s",
+                "指定赠送好友 UID=%s；本页可赠送好友昵称=%s；%s",
                 "/".join(sorted(uids)),
-                {row: (observed[row] or "未识别") for row in givable_rows},
+                {row: (texts[row] or "未识别") for row in givable_rows},
                 f"命中第 {matched} 行"
                 if matched is not None
                 else "名单内好友当前不可赠送，回退第一个",

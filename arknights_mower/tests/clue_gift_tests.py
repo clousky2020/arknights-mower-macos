@@ -308,7 +308,9 @@ def test_recipient_prefers_configured_uid_then_falls_back(
     monkeypatch.setattr(clue_gift, "clue_gift_friend_uids", lambda: frozenset(uids))
     monkeypatch.setattr(solver, "_row_clue_givable", lambda row: True)
     row_uids = {0: "6183", 1: "2105", 2: "4455", 3: "0619"}
-    monkeypatch.setattr(solver, "_clue_gift_friend_uid", lambda row: row_uids[row])
+    monkeypatch.setattr(
+        solver, "_clue_gift_friend_text", lambda row: f"好友#{row_uids[row]}"
+    )
     assert solver._first_clue_recipient() == (1790, 200 + expected_row * 222)
 
 
@@ -321,7 +323,7 @@ def test_recipient_prefers_configured_uid_then_falls_back(
         ("", ""),
     ],
 )
-def test_gift_friend_uid_ocr_extracts_number(monkeypatch, ocr_text, expected_uid):
+def test_gift_friend_uid_parsed_from_ocr_text(monkeypatch, ocr_text, expected_uid):
     solver = ClueGiftMixin()
     solver.recog = SimpleNamespace(gray=np.zeros((1080, 1920), dtype=np.uint8))
     monkeypatch.setattr(
@@ -329,7 +331,11 @@ def test_gift_friend_uid_ocr_extracts_number(monkeypatch, ocr_text, expected_uid
         "engine",
         lambda *a, **kw: ([[None, ocr_text, 0.9]], None),
     )
-    assert solver._clue_gift_friend_uid(2) == expected_uid
+    assert solver._clue_gift_friend_text(2) == ocr_text.strip()
+    assert (
+        solver._clue_gift_uid_from_text(solver._clue_gift_friend_text(2))
+        == expected_uid
+    )
 
 
 def test_disabled_recipient_button_is_skipped(gift_ui):
