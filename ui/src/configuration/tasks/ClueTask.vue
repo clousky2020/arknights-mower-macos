@@ -9,15 +9,13 @@ import TaskFields from '../kit/TaskFields.vue'
 const { clue_message_board_enable, leifeng_mode, clue_gift_friends } =
   storeToRefs(useConfigStore())
 
-// 第 1 期只录入 UID；昵称备注由第 2 期的好友列表导入填充。编辑时按 UID 保留已有昵称。
-const gift_uids = computed({
-  get: () => clue_gift_friends.value.map((friend) => friend.uid).filter(Boolean),
-  set: (uids) => {
-    const names = new Map(clue_gift_friends.value.map((friend) => [friend.uid, friend.name]))
-    clue_gift_friends.value = uids
-      .map((uid) => uid.trim())
-      .filter(Boolean)
-      .map((uid) => ({ uid, name: names.get(uid) ?? '' }))
+// 只维护一个指定好友 UID；留空即关闭定向赠送。昵称备注保留首项，供后续导入使用。
+const gift_uid = computed({
+  get: () => clue_gift_friends.value[0]?.uid ?? '',
+  set: (value) => {
+    const uid = (value || '').trim()
+    const name = clue_gift_friends.value[0]?.name ?? ''
+    clue_gift_friends.value = uid ? [{ uid, name }] : []
   }
 })
 </script>
@@ -32,11 +30,17 @@ const gift_uids = computed({
       <n-switch v-model:value="leifeng_mode" aria-label="雷锋模式" />
     </TaskField>
     <TaskField
-      label="指定赠送好友"
-      wide
-      help="填写好友 UID（赠送页昵称后 # 的数字）后，赠送线索会优先送给名单内的好友；名单内的好友当前都不可赠送时，回退送给第一个可赠送的好友。只要名单非空，就会关闭游戏里的「快速传递」随机赠送。"
+      label="指定赠送好友 UID"
+      inline
+      help="填写一个好友 UID（赠送页昵称后 # 的数字）后，赠送线索会优先送给该好友；该好友当前不可赠送时，回退送给第一个可赠送的好友，并关闭游戏里的「快速传递」随机赠送。留空则恢复默认赠送行为。"
     >
-      <n-dynamic-tags v-model:value="gift_uids" />
+      <n-input
+        v-model:value="gift_uid"
+        placeholder="例如 4455"
+        clearable
+        :input-props="{ 'aria-label': '指定赠送好友 UID', inputmode: 'numeric' }"
+        class="clue-gift-uid"
+      />
     </TaskField>
     <TaskField
       label="领取信息板信用"
@@ -47,3 +51,9 @@ const gift_uids = computed({
     </TaskField>
   </TaskFields>
 </template>
+
+<style scoped>
+.clue-gift-uid {
+  width: 200px;
+}
+</style>
