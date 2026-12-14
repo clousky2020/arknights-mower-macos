@@ -296,7 +296,19 @@ def start_tray(queue, instance_name, port, url):
     hide_macos_dock_icon()
 
     logo_path = get_path("@internal/logo.png")
-    img = Image.open(logo_path)
+    try:
+        from arknights_mower.utils import config
+
+        config.load_conf()
+        icon_variant = config.conf.webview.icon_variant
+    except Exception:
+        icon_variant = None
+    if icon_variant is None:
+        img = Image.open(logo_path)
+    else:
+        from arknights_mower.utils.desktop_icon import load_badged_logo
+
+        img = load_badged_logo(logo_path, icon_variant)
 
     title = build_window_title(instance_name, port)
 
@@ -503,6 +515,32 @@ def webview_window(
 
     configure_response_observation(window)
     window.events.resized += window_size
+
+    def apply_dock_icon():
+        # 页面加载完成后 AppKit 已在窗口进程内初始化，此时替换本进程 Dock 图标。
+        variant = getattr(config.conf.webview, "icon_variant", None)
+        if variant is None:
+            return
+        try:
+            from arknights_mower.utils.desktop_icon import (
+                load_badged_logo,
+                set_macos_dock_icon,
+            )
+            from arknights_mower.utils.path import get_path
+
+            set_macos_dock_icon(
+                load_badged_logo(get_path("@internal/logo.png"), variant)
+            )
+        except Exception:
+            from arknights_mower.utils.log import logger
+
+            logger.debug("设置 Dock 角标图标失败", exc_info=True)
+
+    try:
+        window.events.loaded += apply_dock_icon
+    except Exception:
+        # 某些窗口后端不提供 loaded 事件，跳过 Dock 角标即可，不影响开窗。
+        pass
     bridge = attach_window_shell(
         window,
         initial_size=WindowSize(width, height),

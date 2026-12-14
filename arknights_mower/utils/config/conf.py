@@ -167,6 +167,8 @@ class ExtraPart(ConfModel):
         "网页缩放"
         tray: bool = True
         "托盘图标"
+        icon_variant: int | None = Field(default=None, ge=1, le=9)
+        "桌面/Dock 与托盘图标右下角的数字角标（1/2/3…），用于多开时区分实例；留空则不加角标"
 
     class WaitingSceneConf(ConfModel):
         CONNECTING: tuple[int, int] = (1, 10)
