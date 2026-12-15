@@ -233,6 +233,52 @@ class MuMuProDiscoveryTests(unittest.TestCase):
         self.assertEqual(failure.exception.code, "manager_timeout")
         self.run.assert_called_once()
 
+    def test_shutdown_request_distinguishes_query_timeout_from_lost_reply(self):
+        profile = self.selected_profile()
+        requested = Mock()
+        query = self.run.side_effect
+        timeout = subprocess.TimeoutExpired("mumutool", 3)
+        self.run.side_effect = timeout
+        with self.assertRaises(InstanceBindingError):
+            self.controller.stop(profile, 8, on_request=requested)
+        requested.assert_not_called()
+
+        def lost_reply(argv, **options):
+            if argv[1] == "info":
+                return query(argv, **options)
+            options["on_spawn"]()
+            raise timeout
+
+        self.run.side_effect = lost_reply
+        with self.assertRaises(InstanceBindingError):
+            self.controller.stop(profile, 8, on_request=requested)
+        requested.assert_called_once_with()
+        self.assertEqual(self.run.call_args.args[0][1:], ["close", "1"])
+
+    def test_shutdown_distinguishes_rejection_from_unreadable_reply(self):
+        from arknights_mower.utils.device.manager_io import ManagerCommandRejected
+
+        profile = self.selected_profile()
+        query = self.run.side_effect
+        for reply, expected in (
+            (b'{"errcode":1}', ManagerCommandRejected),
+            (b'{"errcode":false}', InstanceBindingError),
+            (b"invalid", InstanceBindingError),
+        ):
+            with self.subTest(reply=reply):
+
+                def run(argv, **options):
+                    if argv[1] == "info":
+                        return query(argv, **options)
+                    options["on_spawn"]()
+                    return subprocess.CompletedProcess(argv, 0, reply, b"")
+
+                self.run.side_effect = run
+                requested = Mock()
+                with self.assertRaises(expected):
+                    self.controller.stop(profile, 8, on_request=requested)
+                requested.assert_called_once_with()
+
     def test_lifecycle_verifies_and_operates_only_selected_instance(self):
         profile = self.selected_profile()
         self.rows[1]["state"] = "stopped"

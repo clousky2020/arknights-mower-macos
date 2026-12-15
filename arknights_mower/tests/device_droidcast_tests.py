@@ -729,7 +729,7 @@ class DroidCastTests(unittest.TestCase):
 
         def shared_recovery(*args, **kwargs):
             events.append("shared")
-            self.assertFalse(failure.stop_requested)
+            self.assertEqual(self.control._session.restart_state.phase, "checking")
             self.assertTrue(helper._remote_cleanup_pending)
             self.assertEqual(kwargs["timeout"], 12)
             self.clock.sleep(1)
@@ -741,7 +741,7 @@ class DroidCastTests(unittest.TestCase):
         def reconnect():
             events.append("reconnect")
             self.assertTrue(helper._remote_cleanup_pending)
-            self.assertFalse(failure.stop_requested)
+            self.assertEqual(self.control._session.restart_state.phase, "checking")
             self.clock.sleep(4)
             self.android.transport_error = None
             self.adb.rows = [("USB-A", "device")]
@@ -757,7 +757,7 @@ class DroidCastTests(unittest.TestCase):
 
         stop, start = self.simulator.stop, self.simulator.start
 
-        def stopping(profile, timeout):
+        def stopping(profile, timeout, *, on_request=None):
             self.assertFalse(helper._remote_cleanup_pending)
             self.assertIsNone(helper.port)
             self.assertEqual(self.android.remote, {456: "foreign-process"})
@@ -767,7 +767,7 @@ class DroidCastTests(unittest.TestCase):
             self.assertEqual(self.http.closed, 1)
             self.assertEqual(session.remaining(), 4)
             events.append("stop")
-            return stop(profile, timeout)
+            return stop(profile, timeout, on_request=on_request)
 
         def starting(profile, timeout):
             events.append("start")
@@ -830,8 +830,7 @@ class DroidCastTests(unittest.TestCase):
             self.assertIs(self.control._cleanup_device, self.device)
             self.assertIs(self.control._restart_failure, failure)
             self.assertTrue(helper._remote_cleanup_pending)
-            self.assertFalse(failure.stop_requested)
-            self.assertFalse(failure.start_requested)
+            self.assertEqual(self.control._session.restart_state.phase, "checking")
 
         self.assertEqual(self.adb.actions, ["USB-A", "USB-A"])
         self.assertEqual(self.simulator.actions, [])
@@ -863,7 +862,7 @@ class DroidCastTests(unittest.TestCase):
         self.assertIs(self.control._cleanup_device, self.device)
         self.assertIs(self.control._restart_failure, failure)
         self.assertTrue(helper._remote_cleanup_pending)
-        self.assertFalse(failure.stop_requested)
+        self.assertEqual(self.control._session.restart_state.phase, "checking")
         self.control._adapter.rebind.assert_not_called()
 
     def test_ui_cleanup_reconnect_expiration_never_restarts_or_replaces(self):
@@ -892,7 +891,7 @@ class DroidCastTests(unittest.TestCase):
         self.assertIs(self.control._cleanup_device, self.device)
         self.assertIs(self.control._restart_failure, failure)
         self.assertTrue(helper._remote_cleanup_pending)
-        self.assertFalse(failure.stop_requested)
+        self.assertEqual(self.control._session.restart_state.phase, "checking")
         self.control._adapter.rebind.assert_not_called()
 
     def test_idle_stop_releases_helpers_before_transport_goes_offline(self):
