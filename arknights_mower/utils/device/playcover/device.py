@@ -44,6 +44,12 @@ LAUNCH_POLL_SECONDS = 1.0
 #: 一直 refused，说明 PlayTools 服务没起来；等满 launch_timeout（120s）只是
 #: 把两分钟浪费在一个已经死掉的服务上。游戏冷启动到第一帧通常远小于此值。
 REFUSED_CONNECT_GRACE = 45.0
+#: 恢复已有游戏进程时，服务持续"连得上却不吐数据"多久就判定为僵尸。实测签名：
+#: 端口接受连接、握手正常，但读帧只收到 0 字节（或连接被重置），且从不自愈，
+#: 唯一出路是重启游戏。等满 launch_timeout（120s）只是对着僵尸连几十次空转。
+#: 略短于冷启动预算：正常游戏冷启动到首帧（本机实测 ~3s）产生的错误是 refused
+#: 而非静默，不占用这条宽限。
+SILENT_CONNECT_GRACE = 20.0
 #: Bundle identifier PlayTools reports and PlayCover launches. Kept as the
 #: fallback when a profile does not name its own bundle.
 GAME_BUNDLE_ID = "com.hypergryph.arknights"
@@ -595,9 +601,16 @@ class PlayCoverDevice:
         ``refused_grace`` caps how long a port that keeps refusing connections
         is waited on: refused means nothing is listening, so a running game
         whose service died can be restarted instead of burning the full budget.
+
+        A service that accepts connections but never returns data (0-byte read
+        timeouts / reset connections) is likewise restarted after
+        ``SILENT_CONNECT_GRACE``: the observed zombie never self-heals, so
+        retrying against it just burns the budget.
         """
         deadline = time.monotonic() + timeout
         refused_deadline = None
+        silent_deadline = None
+        silent_grace = SILENT_CONNECT_GRACE
         attempt = 0
         previous = ""
         while True:
@@ -623,6 +636,17 @@ class PlayCoverDevice:
                             refused_grace,
                         )
                         return False
+                if _is_service_silent(exc):
+                    if silent_deadline is None:
+                        silent_deadline = now + silent_grace
+                    elif now >= silent_deadline:
+                        logger.warning(
+                            "服务持续 %.0f 秒连得上但不吐数据，判定为僵尸服务",
+                            silent_grace,
+                        )
+                        return False
+                else:
+                    silent_deadline = None
                 if now >= deadline:
                     logger.warning(
                         "服务在 %.0f 秒内始终未应答，共尝试 %d 次，最后一次错误：%s",
@@ -707,6 +731,20 @@ def _is_connection_refused(exc: Exception) -> bool:
         "connection refused" in message
         or "errno 61" in message
         or "拒绝连接" in message
+    )
+
+
+def _is_service_silent(exc: Exception) -> bool:
+    """Whether the service accepted the connection but never returned data.
+
+    The observed zombie signature: handshake succeeds, then the frame read
+    times out with 0 bytes received, or the connection is reset mid-read.
+    """
+    message = str(exc)
+    return (
+        "已收到 0 字节" in message
+        or "读取失败" in message
+        or "连接提前关闭" in message
     )
 
 

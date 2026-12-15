@@ -498,6 +498,71 @@ class TestConnectionLifecycle:
         with pytest.raises(DeviceUnavailable):
             device.reconnect(retries=2)
 
+    def test_connect_within_gives_up_quickly_on_a_silent_service(self, monkeypatch):
+        """连得上但只收到 0 字节的僵尸服务，短宽限内判死，不等满预算。"""
+        monkeypatch.setattr(playcover_device, "SILENT_CONNECT_GRACE", 0.0)
+
+        class Silent:
+            connected = False
+            size = (1920, 1080)
+
+            def connect(self):
+                self.connected = True
+
+            def capture(self):
+                raise PlayToolsError("读取 4 字节超时，已收到 0 字节")
+
+            def close(self):
+                self.connected = False
+
+        silent = Silent()
+        device = PlayCoverDevice("127.0.0.1:1")
+        device._client = silent
+        device.capture_frame = lambda: silent.capture()
+
+        assert device._connect_within(120, refused_grace=45) is False
+
+    def test_connect_within_does_not_count_refused_as_silence(self, monkeypatch):
+        """冷启动的 refused 不消耗静默宽限，服务恢复后返回成功。"""
+        monkeypatch.setattr(playcover_device, "SILENT_CONNECT_GRACE", 0.0)
+        device, client = build_device()
+        client.frames.append(np.zeros((1440, 2560, 4), dtype=np.uint8))
+
+        errors = [
+            PlayToolsError("读取 4 字节超时，已收到 0 字节"),
+            PlayToolsError("无法连接 127.0.0.1:1：[Errno 61] Connection refused"),
+        ]
+
+        def flaky_connect():
+            if errors:
+                raise errors.pop(0)
+            client.connected = True
+
+        device.connect = flaky_connect
+        assert device._connect_within(120, refused_grace=45) is True
+
+    def test_connect_within_silence_counter_resets_on_other_errors(self, monkeypatch):
+        """非静默错误（如 refused）会重置静默计时，需再次积累才判僵尸。"""
+        monkeypatch.setattr(playcover_device, "SILENT_CONNECT_GRACE", 0.0)
+        device, client = build_device()
+        client.frames.append(np.zeros((1440, 2560, 4), dtype=np.uint8))
+
+        errors = [
+            PlayToolsError("读取 4 字节超时，已收到 0 字节"),
+            PlayToolsError("无法连接 127.0.0.1:1：[Errno 61] Connection refused"),
+            PlayToolsError("读取 4 字节超时，已收到 0 字节"),
+            PlayToolsError("读取 4 字节超时，已收到 0 字节"),
+        ]
+
+        def alternating():
+            if errors:
+                raise errors.pop(0)
+            raise AssertionError("不应走到成功分支")
+
+        device.connect = alternating
+        assert device._connect_within(120, refused_grace=45) is False
+        assert not errors  # 第四次（连续第二个静默错误）触发判死，未耗尽 errors 之外的重试
+
     def test_reconnect_starts_the_game_when_a_restart_is_allowed(self, monkeypatch):
         """An idle shutdown leaves no socket to reconnect to until the game runs."""
 
