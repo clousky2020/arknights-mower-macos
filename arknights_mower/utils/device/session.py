@@ -40,6 +40,17 @@ RETRYABLE_WAIT_CODES = FRAME_WAIT_CODES | {"manager_timeout"}
 # The one failure that only says the transaction ran out of time; a verdict with
 # an observed reason is more useful and replaces it wherever one exists.
 BUDGET_EXHAUSTED = "设备恢复时间预算已耗尽"
+# 启动游戏修复只面向 fork 在 macOS 上实际驱动的设备（含未绑定的 manual.other）。
+# MuMu 12 等 Windows 模拟器的空画面按上游经理重连语义处理，仍计一次恢复动作。
+LAUNCH_REPAIR_PRESETS = frozenset(
+    {
+        "macos.playcover",
+        "macos.avd",
+        "macos.mumu_pro",
+        "macos.bluestacks_air",
+        "manual.other",
+    }
+)
 
 
 def _one_line(text) -> str:
@@ -1128,7 +1139,10 @@ class DeviceSession:
             # is a repair, not a recovery attempt, so it leaves the recovery
             # budget alone; it is bounded to one launch per transaction because
             # a target that stays blank is not a game that needs starting twice.
-            if not self._launch_attempted:
+            if (
+                not self._launch_attempted
+                and self.profile.preset_id in LAUNCH_REPAIR_PRESETS
+            ):
                 self._launch_attempted = True
                 if self._launch_app(observation.serial, self._remaining(deadline)):
                     await_until = self.clock.monotonic() + self.policy.local_wait
