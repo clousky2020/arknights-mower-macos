@@ -11,6 +11,19 @@ import os
 import shutil
 import tempfile
 
+# On macOS ``/var`` is a symlink to ``/private/var``. Device code canonicalizes
+# executable paths with ``Path(...).resolve()``, which rewrites a ``/var`` temp
+# directory to ``/private/var``. The device tests build their expected command
+# strings from the un-resolved ``tempfile`` path and assume the two match; that
+# holds on the Linux CI but not here, so ``.resolve()`` silently diverges. Pin the
+# scratch root to its real path so ``.resolve()`` is a no-op for temporary paths.
+# The guard leaves the value untouched wherever the two already agree (Linux).
+_tmpdir = os.environ.get("TMPDIR") or "/tmp"
+_real_tmpdir = os.path.realpath(_tmpdir)
+if _real_tmpdir != _tmpdir:
+    os.environ["TMPDIR"] = _real_tmpdir
+    tempfile.tempdir = None
+
 if not os.environ.get("MOWER_DATA_DIR"):
     _scratch = tempfile.mkdtemp(prefix="mower-tests-")
     os.environ["MOWER_DATA_DIR"] = _scratch
