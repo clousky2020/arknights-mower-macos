@@ -11,7 +11,8 @@
 | `activity_table.json` | `basicInfo` 的活动 ID、名称、`hasStage`、`templateShopId`、`startTime`、`endTime`、`rewardEndTime`；`zoneToActivity` | 识别当前开放且有商店的 SS，绑定章节，区分活动结束和奖励领取截止 |
 | `zone_table.json` | `zones` 中所属区域的 ID、名称、章节顺序及 `zoneValidInfo` 中各区域的 `startTs` 和 `endTs` | 提供普通、EX、S 的章节名称和各自的开放时间，包含尚无关卡明细的章节 |
 | `stage_table.json` | `stages` 的 `code`、`zoneId`、`stageDropInfo.displayDetailRewards`；生成完整关卡数据时仍保留有效期和掉落 | 关联实际关卡与章节，提取 `ACTIVITY_ITEM` 代币 ID |
-| `item_table.json` | `items` 中代币对应的 `iconId` | 查找复刻代币实际使用的图标 |
+| `item_table.json` | `items` 中代币对应的 `iconId` 和干员信物的 `name` | 查找复刻代币图标和信物名称 |
+| `building_data.json` | `customData.furnitures` 中的名称、套装和获取途径 | 结合活动表的 `missionData` 核对商店家具 |
 | MAA 物品资源 | 与代币 ID 或图标 ID 对应的 `resource/template/items/ID.png`，以及实际安装使用的增量资源 | 在终端定位活动代币图标 |
 
 SS ID 识别沿用生成器中的 `act数字side` 和复刻 `act数字sre`。同时要求存在关卡和商店。新活动改变这些约定时，修正生成器和测试，不能将小游戏、签到或其他类型商店当成 SS。
@@ -24,7 +25,7 @@ SS ID 识别沿用生成器中的 `act数字side` 和复刻 `act数字sre`。同
 
 - **活动导航** 用已收录的普通关核对关卡编号前缀。[关卡解析](../../../../arknights_mower/solvers/activity_navigation.py)优先检查关卡自身的开放时间。EX、S 关卡缺少本期明细时，即使保留了同编号的历史记录，也要按前缀匹配当前开放的 SS，再用目标章节的名称和开放时间判断能否进入。关卡明细和掉落只从实际游戏表生成。
 - **自动作业** 可提前导入已有作业并核对[导航目标](../../../../arknights_mower/utils/maa_copilot.py)。作业中的关卡标识无法解析时，在导航关卡名中填写关卡编号。执行时按[大型任务入口导航](../../../../docs/subsystems/maa-integration.md#large-task-entry-navigation)核对关卡详情页编号，确认一致后才向 MAA 提交作业。
-- **刷理智** 按[活动周计划](../../../../docs/subsystems/maa-integration.md#5-activity-weekly-plans)核对周计划和库存绑定建议。完整关卡表可以收录 EX、S、MO 和突袭关卡，这些关卡均不参与刷理智推荐。当前有开放的普通材料关时，预载复刻不能提前取代当期推荐。
+- **刷理智** 按[活动周计划](../../../../docs/subsystems/maa-integration.md#5-activity-weekly-plans)核对周计划和库存绑定建议。完整关卡表可以收录 EX、S、MO 和突袭关卡，这些关卡均不参与刷理智推荐。预载复刻与当期活动分别推荐普通材料关。
 
 ## 从客户端布局计算商店入口
 
@@ -59,16 +60,22 @@ activity = json.loads((source / "activity_table.json").read_text("utf-8"))
 zone_table = json.loads((source / "zone_table.json").read_text("utf-8"))
 stages = json.loads((source / "stage_table.json").read_text("utf-8"))["stages"]
 items = json.loads((source / "item_table.json").read_text("utf-8"))["items"]
+furnitures = json.loads((source / "building_data.json").read_text("utf-8"))[
+    "customData"
+]["furnitures"]
 write_event_shop_data(
     activity,
     zones=zone_table["zones"],
     zone_windows=zone_table["zoneValidInfo"],
     stages=stages,
     items=items,
+    furnitures=furnitures,
 )
 ```
 
-核对产物中的 `activity_id`、`activity`、`start_ts`、`end_ts`、`reward_end_ts`、`entry_names`、`chapters`、`chapter_windows` 和 `token_ids`，以及实际用于模板查找的 `token_icon_ids`。同步活动关卡的导航名称。`chapters` 使用 `normal`、`ex`、`s`。
+核对产物中的 `activity_id`、`activity`、`start_ts`、`end_ts`、`reward_end_ts`、`entry_names`、`chapters`、`chapter_windows` 和 `token_ids`，以及实际用于模板查找的 `token_icon_ids`。按商店兑换清单核对 `operator_token_names` 和 `furniture_names`，排除活动任务直接赠送的家具和家具零件。同步活动关卡的导航名称。`chapters` 使用 `normal`、`ex`、`s`。
+
+按当期兑换清单核对可用活动代币兑换的时装，在 [`SHOP_OUTFIT_NAMES`](../../../../arknights_mower/utils/maa_event_shop.py) 中按活动 ID 和作战开始时间登记时装名。复刻活动单独核对。仅在采购中心销售的时装不登记。商店上架往期干员时，核对同一文件中的 `RETURNING_OPERATORS`，补齐干员名及界面帮助中的收录范围。
 
 章节优先按实际关卡编号和区域关联分类。标准三区式 SS 的后续 EX、S 关卡可能尚未进入关卡表，但 `zone2`、`zone3` 的名称已经存在于区域表；生成器保留这两区的标题。逐期核对公告、区域表和实际菜单的对应关系。不同布局、同类多个区域或无法确认的分类不能靠名称猜测；完善解析后再以关卡编号前缀确认目标地图。
 
@@ -86,7 +93,7 @@ write_event_shop_data(
 用同一份资源离线回放开放时间边界，分别检查章节导航和活动推荐。
 
 1. 模拟 EX 关卡明细尚未发布的情况。在测试数据中保留 `DS` 普通关、「嬉闹惊梦」的章节名称和开放时间，先只移除带开放时间的 `DS-EX` 明细，保留同编号的历史记录，再移除全部 `DS-EX` 明细。分别用两份数据回放。开放前一秒和截止时刻均不能进入该章节，开放时刻应能将 `DS-EX-8` 解析到「嬉闹惊梦」。缺少章节开放时间或多个开放活动共用前缀时，确认程序不会猜测导航目标。
-2. 对包含当期和预载复刻的关卡表，分别在当期开放期间和复刻接替当期时检查 `/stage/latest-activity` 及库存绑定建议。核对两处推荐属于同一活动，并且不含特殊关卡。预先在周计划或库存规则中保存 `UR-4`、`UR-5`，交换预载记录和历史记录的顺序。检查 `/stage/inventory-rules` 在复刻开放前后均以装置和固源岩作为这两关各自的默认材料。
+2. 对包含当期和预载复刻的关卡表，分别在当期开放期间和复刻接替当期时检查 `/stage/latest-activity` 及库存绑定建议。核对当期和预载复刻的普通材料关同时显示，绑定建议按活动分开，且不含特殊关卡。复刻开放后，检查复刻关卡的“预载”标记已移除。未切换方案时应保留已有绑定。自动切换成功并清理原方案的过期关卡后，检查原方案中包含这些关卡的一键绑定已一并删除，复刻绑定和手动规则仍保留。预先在周计划或库存规则中保存 `UR-4`、`UR-5`，交换预载记录和历史记录的顺序。检查 `/stage/inventory-rules` 在复刻开放前后均以装置和固源岩作为这两关各自的默认材料。
 
 在项目环境中运行定向测试。
 

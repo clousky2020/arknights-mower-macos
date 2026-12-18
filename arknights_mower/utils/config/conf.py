@@ -521,6 +521,9 @@ class MaaPart(ConfModel):
             default_factory=lambda: ["数据增补条", "数据增补仪", "家具零件"],
             max_length=64,
         )
+        rerun_blacklist: list[
+            Annotated[str, Field(pattern=r"^act[0-9]+sre$", max_length=32)]
+        ] = Field(default_factory=list, max_length=128)
         switch_source: str = Field(default="", max_length=256)
 
     maa_event_shop: EventShopConf = Field(default_factory=EventShopConf)
@@ -701,6 +704,7 @@ class MaaStageRatioRule(ConfModel):
     name: str = ""
     enabled: bool = True
     members: list[MaaStageRatioMember] = []
+    activity_binding: bool | None = None
 
 
 def _unexpired_medicine_date(value: str | None) -> str | None:

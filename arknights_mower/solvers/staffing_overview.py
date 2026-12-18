@@ -1,5 +1,7 @@
 """在一次读心情或换班中复用进驻总览，离开总览前清除房间定位。"""
 
+from contextlib import contextmanager
+from datetime import datetime
 from functools import wraps
 from time import monotonic
 
@@ -9,49 +11,64 @@ from arknights_mower.solvers.base_mixin import (
     agent_card_selected,
 )
 from arknights_mower.utils import config, segment
-from arknights_mower.utils.character_recognize import operator_list, operator_list_train
+from arknights_mower.utils.character_recognize import operator_list
 from arknights_mower.utils.log import logger
+from arknights_mower.utils.manufacture_product import TRADE_PRODUCTS
 from arknights_mower.utils.recognize import RecognizeError, Recognizer, Scene
 from arknights_mower.utils.selection_order import selection_slot
 from arknights_mower.utils.staffing_overview import (
     FACILITY_ORDER,
+    OverviewReading,
+    card_product,
     cards,
     detail_title,
-    dorm_names,
+    empty_room_card,
     needs_name_refresh,
     overview_tab,
     read_overview,
     selected,
     single_production_slot,
+    switch_names,
+    training_active,
     training_idle_on_map,
+    training_slots_match,
     work_titles,
 )
+
+
+class OverviewEntryUnavailable(Exception):
+    """首间未能从总览进入，整批换班尚未提交。"""
 
 
 class OverviewFallbackDeferred(Exception):
     """总览复核失败，剩余时间不足以在关键任务前进房。"""
 
 
+@contextmanager
+def staffing_session(solver, *, dispatch=False, resume=False):
+    """每批重新定位房间。调度器接手换班后的页面，独立巡检仍返回地图。"""
+    previous = getattr(solver, "_overview", None)
+    if isinstance(previous, StaffingOverview) or not isinstance(
+        getattr(solver, "recog", None), Recognizer
+    ):
+        yield
+        return
+    session = StaffingOverview(solver)
+    session.resuming = resume
+    solver._overview = session
+    try:
+        yield
+        if not dispatch:
+            session.leave()
+    finally:
+        solver._overview = previous
+
+
 def staffing_batch(function):
     @wraps(function)
     def run(solver, *args, **kwargs):
-        # 经验速率需要同一岗位的连续精读，不能用总览的整数心情替代。
-        if not isinstance(getattr(solver, "recog", None), Recognizer) or not getattr(
-            solver.op_data, "mood_calculation_enabled", False
-        ):
+        with staffing_session(solver):
             return function(solver, *args, **kwargs)
-        previous = getattr(solver, "_overview", None)
-        if isinstance(previous, StaffingOverview):
-            # 初始化的设施巡检与选人页扫描共用一次总览，只有外层负责退出。
-            return function(solver, *args, **kwargs)
-        session = StaffingOverview(solver)
-        solver._overview = session
-        try:
-            result = function(solver, *args, **kwargs)
-            session.leave()
-            return result
-        finally:
-            solver._overview = previous
 
     return run
 
@@ -67,8 +84,10 @@ class StaffingOverview:
     def __init__(self, solver):
         self.solver = solver
         self.room = None
+        self.resuming = False
         self.pending_plan = None
         self.work_map_checked = False
+        self.trade_checks = {}
         self.single_production_slot = False
         self.titles = {
             "central": "控制中枢",
@@ -108,8 +127,9 @@ class StaffingOverview:
             )
 
     def leave(self):
-        if self.room is None:
+        if self.room is None and not self.resuming:
             return
+        self.resuming = False
         self.room = None
         solver = self.solver
         if overview_tab(solver.recog.img):
@@ -120,7 +140,7 @@ class StaffingOverview:
         if solver.scene() != Scene.INFRA_MAIN:
             solver.back_to_infrastructure()
 
-    def _prepare_work_titles(self, rooms):
+    def _prepare_work_titles(self, rooms, *, allow_map=True):
         levels = getattr(self.solver.op_data, "facility_levels", {})
         needed = {
             room for room in rooms if room.startswith("room_") and levels.get(room) != 0
@@ -138,7 +158,7 @@ class StaffingOverview:
             name = getattr(slots[0], "facility", "") if slots else ""
             planned[room] = name or primary.get(room, {}).get("name", "")
         self.titles.update(work_titles(planned=planned))
-        if not needed <= self.titles.keys():
+        if allow_map and not needed <= self.titles.keys():
             # 布局不全时在打开总览前补查一次，避免逐间返回地图。
             self.leave()
             self.work_map_checked = True
@@ -147,13 +167,15 @@ class StaffingOverview:
             except RecognizeError as exc:
                 logger.debug("未能从基建地图补全进驻总览编号：%s", exc)
 
-    def read_order(self, rooms, direct_rooms):
-        """先完成专项进房，再按工作区、休息区的卡片顺序逐间读取。"""
-        self._prepare_work_titles(set(rooms) - direct_rooms)
+    def read_order(self, rooms, direct_rooms, *, allow_map=True):
+        """先完成专项进房，再按工作区、休息区的卡片顺序巡检或换班。"""
+        # 换班要先判断是否给跑单让行，缺失的设施类型留到实际进房时再查。
+        self._prepare_work_titles(set(rooms) - direct_rooms, allow_map=allow_map)
         return sorted(
             rooms,
             key=lambda room: (
                 room not in direct_rooms,
+                room.startswith("dormitory_"),
                 FACILITY_ORDER.get(self.titles.get(room), (len(FACILITY_ORDER), "")),
             ),
         )
@@ -182,12 +204,13 @@ class StaffingOverview:
         if room not in self.titles:
             self.leave()
             return False
-        if self.room is None:
+        if self.room is None and not (self.resuming and overview_tab(solver.recog.img)):
             if solver.scene() != Scene.INFRA_MAIN or not (
                 button := solver.find("infra_overview")
             ):
                 return False
             solver.tap(button, interval=0.5)
+        self.resuming = False
         new_dorm = room.startswith("dormitory_") and self.room != room
         self.room = room
         self.single_production_slot = False
@@ -219,40 +242,44 @@ class StaffingOverview:
 
     def _switch_tab(self, img, tab):
         button = (1700 if self.tab == "rest" else 1450, 55)
-        before = cards(img, tab)
         self.solver.tap(button, interval=0.4)
-        for frame in self._transition_frames():
-            if overview_tab(frame) == self.tab:
-                return True
-            rows = cards(frame, tab)
-            # 打开总览后列表仍可能自动滚动，期间的点击会被忽略。
-            if any(
-                abs(rows[key] - before[key]) > 1 for key in rows.keys() & before.keys()
-            ):
-                break
-        else:
-            return False
-        # 旧页的同一张卡片确实移动且列表停稳，才允许补点一次。
-        self.solver.recog.update()
+        # 初次打开总览时，即使列表没有滚动，切页点击也可能未生效。
+        # 两张不同的新截图都确认旧页且卡片位置相同，才补点一次。
+        previous = None
         for frame in self._transition_frames(scrolling=True):
-            if overview_tab(frame) == self.tab:
+            current = overview_tab(frame)
+            if current == self.tab:
                 return True
-            current = cards(frame, tab)
-            if current and current == rows:
+            if frame is img:
+                continue
+            img = frame
+            rows = cards(frame, tab) if current == tab else None
+            if rows and rows == previous:
                 self.solver.tap(button, interval=0.4)
                 return any(
                     overview_tab(fresh) == self.tab
                     for fresh in self._transition_frames()
                 )
-            rows = current
+            previous = rows
         return False
 
-    def _after_scroll(self, previous):
+    def _after_scroll(self, previous, gesture=None):
         # 抬手后可能仍在滚动。用同一张卡片的连续位置核实停稳，避免点到“添加队列”。
         last = None
         was_selected = False
+        unchanged = 0
         for img in self._transition_frames(scrolling=True):
             rows = cards(img, self.tab)
+            if gesture and rows == previous:
+                unchanged += 1
+                if unchanged == 2:
+                    # 两次取图都停在原位置，原预算内只补滑一次。
+                    self.solver.swipe_noinertia(
+                        *gesture, interval=0.35, retry=self.tab == "work"
+                    )
+                    gesture = None
+            else:
+                gesture = None
             if not rows or rows == previous:
                 last = None
                 continue
@@ -271,31 +298,81 @@ class StaffingOverview:
 
     def _wait_selected(self, before=None):
         empty = False
-        for img in self._transition_frames():
+        # 宿舍切换要等名单和白框同步，沿用滚动时两次取图的固定预算。
+        dorm_switch = before is not None and self.tab == "rest"
+        for img in self._transition_frames(scrolling=dorm_switch):
             y = cards(img, self.tab).get(self.title)
             if y is None or not selected(img, self.title, y):
                 empty = False
                 continue
             if before is not None:
-                after = dorm_names(img)
+                after = switch_names(img, self.title)
                 if after is None or not before.isdisjoint(after):
                     empty = False
                     continue
-                # 连续空名单也可能来自上一间。白框已切换后从总览打开选人页核对。
+                # 连续空名单也可能来自上一间。右侧不能确认空房时沿用原复核流程。
                 if not before and not after:
-                    if empty:
+                    if empty_room_card(img, self.title, y):
+                        return y
+                    if dorm_switch and empty:
                         return self._verify_dorm_switch()
                     empty = True
                     continue
             return y
         return None
 
+    def defer_trade_check(self, room, product):
+        """仅在后续导航已经拍到该卡片时核对，不额外查地图或滑动。"""
+        self._prepare_work_titles([room], allow_map=False)
+        title = self.titles.get(room, "")
+        if not title.startswith("贸易站"):
+            return False
+        self.trade_checks[title] = (room, product)
+        return True
+
+    def _check_visible_trades(self, img, rows):
+        for title in self.trade_checks.keys() & rows.keys():
+            product = card_product(img, title, rows[title])
+            if not product:
+                continue
+            room, cached = self.trade_checks.pop(title)
+            state = self.solver.op_data.facility_states.get(room, {})
+            if state.get("facility") != "trade" or state.get("product") != cached:
+                continue
+            if product == cached:
+                logger.debug("进驻总览核对 %s 订单类型一致", room)
+                continue
+            self.solver.op_data.update_facility_state(room, "trade", product)
+            self.solver._invalidate_order_estimates({room})
+            self.solver.op_data.refresh_run_order_rooms()
+            logger.info(
+                "进驻总览确认 %s 的订单类型已变为%s，原跑单时间失效",
+                self.solver.translate_room(room),
+                TRADE_PRODUCTS[product].strategy_name,
+            )
+
+    def _scroll_gesture(self, rows, toward_top, correcting):
+        # 宿舍列表较短。工作区滑过目标时也用短距离反向查找。
+        if self.tab == "rest" or correcting:
+            return ((1250, 350), (0, 460)) if toward_top else ((1250, 820), (0, -460))
+
+        # 卡片顶沿至少相隔 238 像素。以屏幕上方 40 或底部内侧 40 为边缘卡片
+        # 顶沿的目标位置，给下一张卡片留出显示空间。一次最多滑过 720 像素。
+        extent = 1040 - min(rows.values()) if toward_top else max(rows.values()) + 40
+        distance = max(460, min(720, extent))
+        if toward_top:
+            return (1250, 180), (0, distance)
+        return (1250, 900), (0, -distance)
+
     def locate(self, *, new_dorm=False):
         solver = self.solver
         visited = set()
+        last_direction = None
         rows = cards(solver.recog.img, self.tab)
         for _ in range(10):
             img = solver.recog.img
+            if self.trade_checks and self.tab == "work":
+                self._check_visible_trades(img, rows)
             if self.title in rows:
                 y = rows[self.title]
                 if selected(img, self.title, y):
@@ -304,8 +381,12 @@ class StaffingOverview:
                         return self._wait_selected(set())
                     return y
                 before = None
-                if self.tab == "rest" and detail_title(img) == "宿舍":
-                    before = dorm_names(img)
+                previous = detail_title(img)
+                if (self.tab == "rest" and previous == "宿舍") or (
+                    self.tab == "work" and previous and previous != self.title
+                ):
+                    # 白框和标题可能先于名单切换。复用点击前的截图核对上一间的名单。
+                    before = switch_names(img, previous)
                     if before is None:
                         return None
                 solver.tap((720, y + 36), interval=0.4)
@@ -317,13 +398,14 @@ class StaffingOverview:
             if target is None or not order or order in visited:
                 return None
             visited.add(order)
-            if target < min(order):
-                solver.swipe_noinertia((1250, 350), (0, 460), interval=0.35)
-            elif target > max(order):
-                solver.swipe_noinertia((1250, 820), (0, -460), interval=0.35)
-            else:
+            if min(order) <= target <= max(order):
                 return None
-            rows = self._after_scroll(rows)
+            toward_top = target < min(order)
+            correcting = last_direction is not None and toward_top != last_direction
+            gesture = self._scroll_gesture(rows, toward_top, correcting)
+            last_direction = toward_top
+            solver.swipe_noinertia(*gesture, interval=0.35)
+            rows = self._after_scroll(rows, gesture)
         return None
 
     def open_card_scan(self, room):
@@ -336,6 +418,82 @@ class StaffingOverview:
             logger.debug("进驻总览未核实心情扫描的选人页：%s", error)
             self.leave()
             return False
+
+    def read_training(self, map_idle, *, rescue=False, protection_only=False):
+        """总览可确认空闲或保护两岗，专精结算和手动训练冲突仍需房内计时。"""
+        from arknights_mower.solvers.mastery_reader import PROTECT_OPERATORS, RoomState
+
+        if not self.enter("train"):
+            return None
+        reading = self._read_selected(2, False)
+        if not reading:
+            return None
+        model = getattr(self.solver.op_data, "mood_model", None)
+        if (
+            isinstance(getattr(model, "at", None), datetime)
+            and reading.captured_at < model.at
+        ):
+            return None
+        img = self.solver.recog.img
+        y = cards(img, "work").get("训练室")
+        if y is None or (
+            config.conf.mastery_enabled
+            and isinstance(getattr(self.solver, "amiya_pending_plan_id", None), int)
+        ):
+            return None
+        support, trainee = reading.slots
+        active = bool(rescue and trainee.name and training_active(img, y))
+        if not training_slots_match(img, y, reading.slots, active=active):
+            return None
+        if not active:
+            if trainee.name and (
+                config.conf.mastery_enabled
+                and support.name in PROTECT_OPERATORS
+                or (config.conf.mastery_enabled or rescue)
+                and not map_idle
+            ):
+                return None
+        elif not protection_only:
+            from arknights_mower.utils.mastery_support_data import (
+                trainee_schedule_conflict,
+            )
+
+            if config.conf.mastery_enabled or trainee_schedule_conflict(
+                trainee.name, allow_replacements=False
+            ):
+                return None
+        self.solver.op_data.overview_rooms.add("train")
+        return RoomState(
+            "training" if active else "empty",
+            support_slot=support.name,
+            train_slot=trainee.name,
+            slots_read=True,
+            slots_reliable=True,
+            support_mood=support.mood,
+            train_mood=trainee.mood,
+        ), reading
+
+    def rescue_training(self, targets=None):
+        """救急只核对保护状态，不在这里收取训练或更新专精计划。"""
+        # 只核对留任时不离开总览。若实际名单已变，不能凭旧记录放行换人。
+        expected = idle_training_roster(self.solver) if targets and self.room else None
+        keep = targets and training_roster_matches(self.solver, targets, expected)
+        try:
+            result = self.read_training(
+                keep or self.training_idle(), rescue=True, protection_only=True
+            )
+        except (RecognizeError, AgentSelectionNotReady) as error:
+            logger.debug("进驻总览未确认救急训练岗位：%s", error)
+            result = None
+        if result is not None:
+            state, reading = result
+            if not keep or (state.support_slot, state.train_slot) == expected:
+                return state, self.solver.get_agent_from_room(
+                    "train", training_overview=reading
+                )
+        self.solver.op_data.overview_rooms.discard("train")
+        self.leave()
+        return None, None
 
     def training_idle(self):
         solver = self.solver
@@ -353,50 +511,36 @@ class StaffingOverview:
             )
         return False
 
-    def _selection_names(self):
+    def _selected_dorm_names(self):
         solver = self.solver
-        names = {}
-        # 训练室逐岗选人，单岗选人页没有进驻序号。
-        for index in (0, 1) if self.room == "train" else (None,):
-            try:
-                if index is None:
-                    solver._open_room_selection(self.room)
-                else:
-                    solver._open_room_selection(self.room, training_slot=index)
-            except (RecognizeError, AgentSelectionNotReady) as error:
-                logger.debug("进驻总览未核实选人页：%s", error)
-                return None
+        try:
+            solver._open_room_selection(self.room)
+        except (RecognizeError, AgentSelectionNotReady) as error:
+            logger.debug("进驻总览未核实宿舍选人页：%s", error)
+            return None
 
+        names = {}
+        try:
             img = solver.recog.img
-            reader = operator_list_train if index == 1 else operator_list
-            try:
-                for name, scope in reader(img):
-                    state = agent_card_selected(img, scope, train=index == 1)
-                    if state is None:
-                        return None
-                    if not state:
-                        continue
-                    if index is not None:
-                        number = index + 1
-                    elif (
-                        self.room in ("contact", "factory")
-                        or self.single_production_slot
-                    ):
-                        number = 1
-                    else:
-                        number = selection_slot(img, scope)
-                    if not name or number is None or number in names:
-                        return None
-                    names[number] = name
-            finally:
-                solver.back(interval=0.5)
-            if self._wait_selected() is None:
-                return None
+            for name, scope in operator_list(img):
+                state = agent_card_selected(img, scope)
+                if state is None:
+                    return None
+                if not state:
+                    continue
+                number = selection_slot(img, scope)
+                if not name or number is None or number in names:
+                    return None
+                names[number] = name
+        finally:
+            solver.back(interval=0.5)
         # 已选干员可能都在屏外，左栏的查看详情提示也不能证明名单为空。
+        if self._wait_selected() is None:
+            return None
         return names or None
 
     def _verify_dorm_switch(self):
-        names = self._selection_names()
+        names = self._selected_dorm_names()
         if not names:
             return None
         # 选人页核对房号和选中顺序。回到总览后仍按左栏实读，不用旧空名单更新床位。
@@ -410,7 +554,6 @@ class StaffingOverview:
                 self.title,
                 y,
                 5,
-                selection_names=lambda: names,
             )
             if (
                 reading is not None
@@ -422,9 +565,19 @@ class StaffingOverview:
                 return y
         return None
 
-    def read(self, length, need_product):
+    def _read_selected(self, length, need_product):
         solver = self.solver
         y = self.locate()
+        model = getattr(solver.op_data, "mood_model", None)
+        if (
+            y is not None
+            and isinstance(getattr(model, "at", None), datetime)
+            and isinstance(solver.recog.capture_started_at, datetime)
+            and solver.recog.capture_started_at < model.at
+        ):
+            # 已选中的设施可能复用上一轮截图。旧帧不能校准已经推进的心情。
+            solver.recog.update()
+            y = self.locate()
         if y is not None:
             for attempt in range(2):
                 img = solver.recog.img
@@ -435,10 +588,9 @@ class StaffingOverview:
                     y,
                     length,
                     need_product=need_product,
-                    selection_names=self._selection_names,
+                    work_bars=not solver.op_data.mood_calculation_enabled,
                 )
                 if reading is not None:
-                    solver.op_data.overview_rooms.add(self.room)
                     return reading
                 if attempt or not needs_name_refresh(img, self.title):
                     break
@@ -446,6 +598,13 @@ class StaffingOverview:
                 solver.recog.update()
                 if cards(solver.recog.img, self.tab).get(self.title) != y:
                     break
+        return None
+
+    def read(self, length, need_product):
+        reading = self._read_selected(length, need_product)
+        if reading is not None:
+            self.solver.op_data.overview_rooms.add(self.room)
+            return reading
         room = self.room
         logger.debug("进驻总览未核实 %s 的完整读数，进入房间复核", room)
         self.leave()
@@ -462,7 +621,7 @@ class StaffingOverview:
         solver.enter_room(room)
 
 
-def _idle_training_roster(solver):
+def idle_training_roster(solver):
     # 总览看不到技能专精等级，只能沿用可靠且未受保护的空闲记录。
     state = getattr(solver, "train_room_state", None)
     if (
@@ -480,9 +639,27 @@ def _idle_training_roster(solver):
     return state.support_slot, state.train_slot
 
 
+def training_roster_matches(solver, targets, roster):
+    return (
+        roster is not None
+        and 0 < len(targets) <= len(roster)
+        and all(
+            solver._training_slot_matches(i, target, roster[i])
+            for i, target in enumerate(targets)
+        )
+    )
+
+
 def enter_staffing_room(
-    solver, room, *, allow_overview=True, training_plan=None, pending_plan=None
-):
+    solver,
+    room,
+    *,
+    allow_overview=True,
+    training_plan=None,
+    pending_plan=None,
+    require_overview=False,
+) -> OverviewReading | None:
+    """仅在训练室无需换人时返回两岗读数，不能用它放行换人。"""
     session = getattr(solver, "_overview", None)
     if session is not None:
         # 总览已定位但选人失败，仍须按直接进房的时间判断能否重试。
@@ -498,22 +675,38 @@ def enter_staffing_room(
             pending_plan if allow_overview and room != "train" else None
         )
         expected = None
+        verify_only = False
         if allow_overview and room == "train":
             if training_plan is None:
                 allow_overview = False
-            elif config.conf.mastery_enabled:
-                expected = _idle_training_roster(solver)
-                allow_overview = expected is not None and session.training_idle()
-            elif len(training_plan) > 1 and training_plan[1] != "Current":
-                allow_overview = session.training_idle()
+            elif config.conf.mastery_enabled or (
+                len(training_plan) > 1 and training_plan[1] != "Current"
+            ):
+                if config.conf.mastery_enabled:
+                    expected = idle_training_roster(solver)
+                    allow_overview = expected is not None
+                # 缓存只决定是否先读总览。未查地图时，两岗实读只能确认留任。
+                if allow_overview and (session.room is not None or session.resuming):
+                    cached = expected or solver.op_data.get_current_room(room, True)
+                    verify_only = training_roster_matches(solver, training_plan, cached)
+                if allow_overview and not verify_only:
+                    allow_overview = session.training_idle()
         if allow_overview and session.enter(room):
-            if expected is None:
+            if expected is None and not verify_only:
                 return
             reading = session.read(2, False)
             if reading is None:  # read 已进入房间，调用方继续核实专精状态。
                 return
-            if tuple(slot.name for slot in reading.slots) == expected:
-                return
+            actual = tuple(slot.name for slot in reading.slots)
+            if expected is None or actual == expected:
+                if not verify_only:
+                    return
+                if training_roster_matches(solver, training_plan, actual):
+                    return reading
+        elif allow_overview and require_overview:
+            session.leave()
+            session.pending_plan = None
+            raise OverviewEntryUnavailable
         session.leave()
         if allow_overview and room != "train":
             session.enter_detail(room)

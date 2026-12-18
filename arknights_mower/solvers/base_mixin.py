@@ -527,6 +527,25 @@ class BaseMixin:
                         f"重排时未确认{name}进入第{index + 1}位"
                     )
 
+    def verified_recovery_prefix(self, residents, retained):
+        """切换排序前核对原五床，防止未撤下的卡片移出屏幕。"""
+        scopes, numbers = {}, {}
+        self.wait_for_arranged_agents(
+            retained,
+            ordered=False,
+            visible_only=True,
+            slot_numbers=numbers,
+            card_scopes=scopes,
+        )
+        if numbers != {name: i for i, name in enumerate(retained, 1)}:
+            return False
+        return all(
+            (scope := scopes.get(name)) is not None
+            and scope[1][0] <= 1790
+            and agent_card_selected(self.recog.img, scope) is (name in retained)
+            for name in residents
+        )
+
     def fill_visible_selection_suffix(self, agents, first, *, wait_for_feedback=False):
         """核实保留岗位的序号和剩余目标的未选状态，再按目标顺序补齐。"""
         scopes, numbers = {}, {}
@@ -1016,7 +1035,7 @@ class BaseMixin:
     def swipe_agent_page(
         self, page, agent, *, full_scan=True, train=False, return_page=False
     ):
-        """保留两列重叠，确认翻页生效；未推进时只做一次短距离复核。"""
+        """根据档位和可见列数翻页，中低档未推进时只补滑一列。"""
         if any(scope is None for _, scope in page):
             self.require_agent_selection_page()
             raise AgentSelectionNotReady("干员卡片位置不明，返回房间重试")
@@ -1049,7 +1068,16 @@ class BaseMixin:
                 if return_page
                 else 1
             )
-        start_x = columns[-2][0] if len(columns) > 2 else columns[-1][0]
+        # 中档读全五列时保留一列重叠，低档和不完整的页面沿用原滑距。
+        if (
+            self.performance_profile.mode == "medium"
+            and len(columns) == 5
+            and len(page) == 10
+            and all(name for name, _ in page)
+        ):
+            start_x = columns[-1][0]
+        else:
+            start_x = columns[-2][0] if len(columns) > 2 else columns[-1][0]
         y = page[0][1][0][1]
         for attempt in range(2):
             # 第二次只移动一列，防止第一次延迟完成时又跨过一整页。
@@ -2000,6 +2028,8 @@ class BaseMixin:
     @timed_step("enter_room")
     def enter_room(self, room, *, max_attempts=3, log_group=None):
         """从基建首页进入房间"""
+        if session := getattr(self, "_overview", None):
+            session.leave()
 
         def entered_room():
             return self.detect_room() == room and not self.find("order_label")
