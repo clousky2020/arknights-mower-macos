@@ -513,6 +513,10 @@ def webview_window(
     )
     from arknights_mower.utils.webview_response import configure_response_observation
 
+    if backend in ("winforms", "cocoa"):
+        from arknights_mower.utils.plan_file_dialog import expose_plan_file_dialog
+
+        expose_plan_file_dialog(window, backend, url)
     configure_response_observation(window)
     window.events.resized += window_size
 
@@ -1275,7 +1279,9 @@ def _run_desktop():
         startup_thread.start()
     else:
         startup_ready.set()
-    from arknights_mower.utils.software_update import instance_idle
+    from arknights_mower.utils.software_update import instance_idle, running_trade_order
+
+    registration.running_trade_order = lambda: running_trade_order(server.mower_thread)
 
     registration.idle = lambda: bool(
         not shutdown.closing
@@ -1326,7 +1332,7 @@ def _run_desktop():
                     stopped = (
                         server.stop(
                             user_requested=False,
-                            preserve_scheduled_start=bool(update_job),
+                            for_update=bool(update_job),
                         )
                         == "true"
                     )
