@@ -1422,13 +1422,15 @@ class BaseSchedulerSolver(
         return datetime.now() + timedelta(seconds=remaining)
 
     @staticmethod
-    def _room_slot_distracted(gray, top):
+    def _room_slot_has_status(gray, top, resource, threshold=0.95):
         # 只匹配心情下方的状态文字，排除头像上的同名提示和右侧倒计时。
         status = gray[top + 132 : top + 174, 1470:1620]
-        template = loadres("infra_distracted", gray=True)
+        template = loadres(resource, gray=True)
         if status.shape[0] < template.shape[0] or status.shape[1] < template.shape[1]:
             return False
-        return cv2.matchTemplate(status, template, cv2.TM_CCOEFF_NORMED).max() >= 0.95
+        return (
+            cv2.matchTemplate(status, template, cv2.TM_CCOEFF_NORMED).max() >= threshold
+        )
 
     def read_operator_time(self, room, index, cord):
         """从采集时刻计算倒计时终点。
@@ -5013,30 +5015,89 @@ class BaseSchedulerSolver(
         return reserved_names, reserved_slots
 
     def _allocate_release_batch(self, plan):
-        """只预排已确定入住名单的同批宿舍，其他房间等实读后再分床。"""
+        """先按全部可用床位分配，清退只访问原任务的房间。"""
         if (
             self.task.type != TaskTypes.RELEASE_DORM
             or plan is not self.task.plan
-            or len(plan) < 2
-            or not getattr(self.task, "release_targets", None)
+            or not plan
+            or getattr(self, "_release_dorm_readings", None) is None
             or self.task.retains_execution
             or self.task.strict_mood_limit
+            or getattr(self.task, "product_shift_locked", False)
             or getattr(self.task, "emergency_recovery_release", False)
             or getattr(self.task, "emergency_staffing", False)
+            or getattr(self.task, "dorm_recovery_restore", ())
+            or has_pending_roommate_readback(self.task)
+            or any(_requires_direct_retry(self.task, room) for room in plan)
             or any(name in ("Free", "") for row in plan.values() for name in row)
         ):
             return
         names, slots = self._release_reservations()
+        # 保留已决定不再访问的原床，避免将其重新纳入跨房调床。
         slots.update(
-            bed.position for bed in self.op_data.dorm if bed.position[0] not in plan
+            pos
+            for pos in getattr(self.task, "release_targets", {}).values()
+            if pos[0] not in plan
+        )
+        # 仍有空床的其他宿舍尚需补位，不能预定整间的最终名单。
+        slots.update(
+            pos for pos in vacant_dorm_slots(self.op_data) if pos[0] not in plan
         )
         allocated = prioritize_new_dorm_recovery(
             self.op_data, plan, slots, reserved_names=names
         )
-        if allocated.keys() == plan.keys() and all(
-            "Free" not in row for row in allocated.values()
+        # 单间内部换床先核对实际单回受益人。
+        if len(allocated) == 1:
+            return
+        if any("Free" in row for row in allocated.values()) or all(
+            allocated[room] == row for room, row in plan.items()
         ):
-            plan.update(allocated)
+            return
+        if allocated.keys() != plan.keys() and any(
+            name != "Current"
+            and self.op_data.dorm_isolation_cost(name, room, index, plan=allocated)
+            for room, row in allocated.items()
+            for index, name in enumerate(row)
+        ):
+            return
+        for room in plan:
+            plan[room] = allocated.pop(room)
+        if allocated:
+            # 只执行原任务的房间。其他宿舍等清退读回再派发，不能当作清退重试。
+            projected = self.op_data.project_arrangements([plan])
+            expected = {
+                room: projected.get_current_room(room, True)
+                for room in (*plan, *allocated)
+            }
+            self._release_allocation = expected, allocated
+
+    def _remaining_release_moves(self, allocation, reserved_names, reserved_slots):
+        """清退后的驻员或预约发生变化时，放弃预排并按实读分床。"""
+        if not allocation:
+            return {}
+        expected, remaining = allocation
+        if any(
+            self.op_data.get_current_room(room, True) != row
+            for room, row in expected.items()
+        ) or any(
+            room in remaining
+            for room, _ in reserved_slots | set(self.op_data.reserved_product_beds)
+        ):
+            return {}
+        for room, row in remaining.items():
+            if reserved_names.intersection(expected[room]):
+                return {}
+            for name in row:
+                if name == "Current":
+                    continue
+                op = self.op_data.operators.get(name)
+                if (
+                    name in reserved_names
+                    or op is None
+                    or (op.current_room and op.current_room not in remaining)
+                ):
+                    return {}
+        return remaining
 
     def arrange_release_dorm(self):
         """执行队列中的合并清退；失败只重试尚未完成的房间。"""
@@ -5055,6 +5116,7 @@ class BaseSchedulerSolver(
             return result, get_time
         finally:
             readings = self.__dict__.pop("_release_dorm_readings", {})
+            allocation = self.__dict__.pop("_release_allocation", None)
             # 成功也可能保留原住客；只用已完成房间的前后驻员触发分床。
             previous_arrangements = {
                 room: names
@@ -5070,9 +5132,16 @@ class BaseSchedulerSolver(
                     for index, name in enumerate(names)
                     if name != "Current"
                 )
+            remaining = (
+                self._remaining_release_moves(
+                    allocation, reserved_names, reserved_slots
+                )
+                if completed and previous_arrangements
+                else {}
+            )
             rearranged = prioritize_new_dorm_recovery(
                 self.op_data,
-                {},
+                remaining,
                 reserved_slots,
                 reserved_names=reserved_names,
                 previous_arrangements=previous_arrangements,
@@ -22289,6 +22358,7 @@ class BaseSchedulerSolver(
             update_time = False
             working_time = None
             slot_deadline = None
+            resting_in_central = False
             unconfirmed_full_mood = False
             if _name != "":
                 if _name not in self.op_data.operators.keys() and _name in agent_list:
@@ -22441,7 +22511,9 @@ class BaseSchedulerSolver(
                 if verify_working_zero:
                     if overview is not None:
                         working_time = read_slot_time(i, _name)
-                    elif self._room_slot_distracted(gray, slot_y[i][0]):
+                    elif self._room_slot_has_status(
+                        gray, slot_y[i][0], "infra_distracted"
+                    ):
                         sampled_at = (
                             lower_captured_at
                             if saved
@@ -22485,7 +22557,19 @@ class BaseSchedulerSolver(
                             needs_time = not retained and (
                                 needs_time or update_time or unconfirmed_full_mood
                             )
-                if needs_time and slot_deadline is None:
+                resting_in_central = (
+                    room == "central"
+                    and detail
+                    and update_time
+                    and 0 < _mood <= 24
+                    and resident_timer_is_blank(
+                        cropimg(gray, time_p[i]), time_p[i][0][1]
+                    )
+                    and self._room_slot_has_status(
+                        gray, slot_y[i][0], "infra_resting", threshold=0.90
+                    )
+                )
+                if needs_time and slot_deadline is None and not resting_in_central:
                     slot_deadline = read_slot_time(
                         i, _name, same_frame_only=edge_fourth
                     )
@@ -22579,7 +22663,9 @@ class BaseSchedulerSolver(
                 )
                 if charge_transition:
                     record_kwargs["preserve_depletion_rate"] = True
-                if overview is not None and update_time:
+                if resting_in_central:
+                    record_kwargs["learn_work_rate"] = False
+                elif overview is not None and update_time:
                     # 整数心情跨档不能证明实际消耗了一整点。
                     record_kwargs["learn_work_rate"] = overview.slots[
                         i
@@ -22669,6 +22755,7 @@ class BaseSchedulerSolver(
                     continue
             if (
                 i in read_time_index
+                and not resting_in_central
                 and _name != ""
                 and room != "recycle"
                 and not (
@@ -27058,6 +27145,12 @@ class BaseSchedulerSolver(
         return cached if isinstance(cached, dict) and cached else None
 
     def initialize_maa(self, *, on_task_event=None):
+        if (
+            getattr(getattr(config.conf, "device", None), "mumu_app_index", None)
+            is not None
+        ):
+            raise RuntimeError("MAA 无法指定 MuMu 应用分身，请关闭由 MAA 执行的任务。")
+
         from arknights_mower.utils.maa_backup import (
             MaaCallError,
             VerifiedAsst,
@@ -29599,15 +29692,20 @@ class BaseSchedulerSolver(
         self.check_current_focus()
 
     def _get_idle_action(self, remaining_time=0):
+        shared = (
+            getattr(getattr(config.conf, "device", None), "mumu_app_index", None)
+            is not None
+        )
         if (
-            config.conf.close_simulator_when_idle
+            not shared
+            and config.conf.close_simulator_when_idle
             and remaining_time > _LONG_IDLE_SECONDS
         ):
             # 没有独立模拟器的后端（游戏本身就是设备），关掉设备就是退出游戏。
             return "close" if getattr(self.device, "owns_simulator", True) else "exit"
         if config.conf.exit_game_when_idle and remaining_time > _LONG_IDLE_SECONDS:
             return "exit"
-        if config.conf.return_home_when_idle and getattr(
+        if not shared and config.conf.return_home_when_idle and getattr(
             self.device, "supports_keyevent", True
         ):
             return "home"
