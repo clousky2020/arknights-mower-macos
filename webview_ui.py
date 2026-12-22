@@ -247,11 +247,13 @@ def game_instance_label(conf):
     """
     if conf is None:
         return ""
-    account = (getattr(conf, "account", "") or "").strip()
+    account_raw = getattr(conf, "account", "") or ""
     device = getattr(conf, "device", None)
-    address = (
-        getattr(device, "last_serial", "") or getattr(conf, "adb", "") or ""
-    ).strip()
+    address_raw = getattr(device, "last_serial", "") or getattr(conf, "adb", "") or ""
+    # 只有真实字符串才参与拼标签；缺失或非字符串（未配置、占位对象）一律视作空，
+    # 避免对非字符串做成员判断而报错。
+    account = account_raw.strip() if isinstance(account_raw, str) else ""
+    address = address_raw.strip() if isinstance(address_raw, str) else ""
     endpoint = address.rsplit(":", 1)[-1] if ":" in address else address
     return " ".join(part for part in (endpoint, account) if part)
 
@@ -522,7 +524,9 @@ def webview_window(
 
     def apply_dock_icon():
         # 页面加载完成后 AppKit 已在窗口进程内初始化，此时替换本进程 Dock 图标。
-        variant = getattr(config.conf.webview, "icon_variant", None)
+        variant = getattr(
+            getattr(config.conf, "webview", None), "icon_variant", None
+        )
         if variant is None:
             return
         try:
