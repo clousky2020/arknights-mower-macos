@@ -560,6 +560,9 @@ class PlayCoverDevice:
             logger.info("游戏进程已退出，重新打开游戏")
         if not _game_running():
             _open_game()
+        # 重开后的服务可能"接受连接却永不吐帧"——与重启前要防的僵尸完全相同。这里
+        # 复用同一套"连接+出一帧"的校验：只握手成功不算恢复，必须真出一帧。否则会把
+        # 僵尸服务判成健康返回，让上层在无法识别的场景上无限空转。
         deadline = time.monotonic() + self.launch_timeout
         attempt = 0
         last_error: Exception | None = None
@@ -568,25 +571,27 @@ class PlayCoverDevice:
             attempt += 1
             try:
                 self.connect()
+                self.capture_frame()
             except (DeviceUnavailable, PlayToolsError) as exc:
                 last_error = exc
                 previous = self._report_connect_failure(
-                    "重开游戏后连接", attempt, deadline, exc, previous
+                    "重开游戏后校验服务", attempt, deadline, exc, previous
                 )
+                self._client.close()
                 time.sleep(LAUNCH_POLL_SECONDS)
                 continue
-            logger.debug("重开游戏后第 %d 次连接成功", attempt)
+            logger.debug("重开游戏后第 %d 次已出帧，服务已恢复", attempt)
             self._hold_display()
             return
         logger.warning(
-            "重开游戏后 %.0f 秒内未能连接 %s，共尝试 %d 次，最后一次错误：%s",
+            "重开游戏后 %.0f 秒内服务始终无帧应答 %s，共尝试 %d 次，最后一次错误：%s",
             self.launch_timeout,
             self.address,
             attempt,
             last_error,
         )
         raise DeviceUnavailable(
-            f"启动后 {self.launch_timeout:.0f}s 内未能连接 {self.address}"
+            f"重启游戏后 {self.launch_timeout:.0f}s 内服务仍无帧应答 {self.address}"
         )
 
     def _connect_within(
@@ -742,9 +747,7 @@ def _is_service_silent(exc: Exception) -> bool:
     """
     message = str(exc)
     return (
-        "已收到 0 字节" in message
-        or "读取失败" in message
-        or "连接提前关闭" in message
+        "已收到 0 字节" in message or "读取失败" in message or "连接提前关闭" in message
     )
 
 

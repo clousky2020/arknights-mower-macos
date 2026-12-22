@@ -561,7 +561,9 @@ class TestConnectionLifecycle:
 
         device.connect = alternating
         assert device._connect_within(120, refused_grace=45) is False
-        assert not errors  # 第四次（连续第二个静默错误）触发判死，未耗尽 errors 之外的重试
+        assert (
+            not errors
+        )  # 第四次（连续第二个静默错误）触发判死，未耗尽 errors 之外的重试
 
     def test_reconnect_starts_the_game_when_a_restart_is_allowed(self, monkeypatch):
         """An idle shutdown leaves no socket to reconnect to until the game runs."""
@@ -585,6 +587,12 @@ class TestConnectionLifecycle:
             @property
             def size(self):
                 return (2560, 1440)
+
+            def screencap(self):
+                # 启动后服务应能出一帧；补上它，用例才如实表示"已恢复的健康服务"。
+                if not self.connected:
+                    raise PlayToolsError("未连接")
+                return np.zeros((1440, 2560, 4), dtype=np.uint8)
 
         device, _ = build_device()
         client = DeadUntilLaunched()
@@ -760,6 +768,32 @@ class TestKeepawakeLifecycle:
         device._connect_within = lambda timeout, **kwargs: False
         device.launch()
         assert order == ["quit", "open"]
+
+    def test_launch_relaunch_requires_a_frame_not_just_handshake(self, monkeypatch):
+        """重启后能连上却从不出帧的服务仍是僵尸，launch 必须报错而非谎报恢复。"""
+        running = iter([True, False])
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._quit_game", MagicMock()
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._open_game", MagicMock()
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._game_running",
+            lambda: next(running, False),
+        )
+        device, client = build_device()
+        device.launch_timeout = 0.05
+        device._connect_within = lambda timeout, **kwargs: False
+
+        def no_frame():
+            raise PlayToolsError("读取超时")
+
+        device.capture_frame = no_frame
+        with pytest.raises(DeviceUnavailable):
+            device.launch()
+        # 握手确实成功过：证明失败源于"连上无帧"，而非连不上。
+        assert client.connects >= 1
 
     def test_launch_force_kills_a_game_that_ignores_the_quit(self, monkeypatch):
         """A stuck window never frees the port, so quit is not the last word."""
