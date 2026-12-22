@@ -546,11 +546,16 @@ class PlayCoverDevice:
         # 避免重开验帧循环里嵌套 launch 造成无界递归。finally 保证异常路径也复位。
         self._in_launch = True
         try:
-            self._launch_locked()
+            self._launch_recovering()
         finally:
             self._in_launch = False
 
-    def _launch_locked(self) -> None:
+    def _launch_recovering(self) -> None:
+        """launch 的重开与校验主体；仅在 ``launch`` 置好 ``_in_launch`` 后调用。
+
+        依赖 ``launch`` 设置的 ``_in_launch`` 标记来抑制 ``capture_frame`` 的旁路自动
+        重启，避免重开验帧循环里嵌套 ``launch``。不要单独调用本方法。
+        """
         # A running game is not necessarily a dead one: PlayTools only starts
         # listening once the game reaches its first frame, so a window that was
         # opened a moment ago still has nothing to connect to. Give it the same

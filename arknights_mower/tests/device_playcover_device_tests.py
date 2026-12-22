@@ -823,6 +823,26 @@ class TestKeepawakeLifecycle:
         # launch 期间 _in_launch 抑制 capture_frame 的旁路自动重启：不得嵌套调用 _restart_silent_service
         restart.assert_not_called()
 
+    def test_silent_capture_still_restarts_outside_launch(self, monkeypatch):
+        """抑制只限 launch 内：非 launch 态连续无帧仍应旁路触发重启，别把正常自愈一起关掉。"""
+        device, client = build_device()
+        device.connect()
+        # 清掉可能残留的计数，保证按本用例的次数收敛。
+        playcover_device._SILENT_FRAMES.pop(device.address, None)
+        restart = MagicMock()
+        monkeypatch.setattr(device, "_restart_silent_service", restart)
+
+        def silent_screencap():
+            raise PlayToolsError("读取超时，已收到 0 字节")
+
+        client.screencap = silent_screencap
+        assert device._in_launch is False
+        for _ in range(playcover_device.SERVICE_SILENCE_LIMIT):
+            with pytest.raises(DeviceUnavailable):
+                device.capture_frame()
+        restart.assert_called_once_with()
+        playcover_device._SILENT_FRAMES.pop(device.address, None)
+
     def test_launch_force_kills_a_game_that_ignores_the_quit(self, monkeypatch):
         """A stuck window never frees the port, so quit is not the last word."""
         force_quit = MagicMock(return_value=True)
