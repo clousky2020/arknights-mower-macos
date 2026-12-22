@@ -518,7 +518,29 @@ def riic_back(solver: BaseSolver):
 
 @edge(Scene.CTRLCENTER_ASSISTANT, Scene.RIIC_REPORT)
 def riic(solver: BaseSolver):
-    solver.tap_element("control_central_assistants")
+    # 副手简报(208)与控制中枢(209)各只靠单一小区域模板锚定，点 `control_central_assistants`
+    # 可能误落在相邻设施详情页（实测 abort 截图即停在贸易站详情页）而读到 -1。这里做
+    # “确认进入”校验：点击后轮询是否真的到达 208；未到达则先退回控制中枢(209)重试。
+    # 多次仍失败时抛错，交回导航层走有界退避/重启，避免把瞬时误命中丢给导航层累加成 abort。
+    for _ in range(3):
+        solver.recog.update()
+        # 起点校正：确认在控制中枢再点；若误落在设施页则先退回
+        if solver.scene() != Scene.CTRLCENTER_ASSISTANT:
+            solver.back()
+            solver.recog.update()
+        solver.tap_element("control_central_assistants")
+        # 确认进入副手简报(208)：轮询给页面加载时间
+        for _ in range(5):
+            solver.sleep(0.3)
+            solver.recog.update()
+            reached = solver.scene()
+            if reached == Scene.RIIC_REPORT:
+                return
+            if reached != Scene.UNKNOWN:
+                # 回到 209 说明点击没生效，或落到其它非简报页，退出本轮重试
+                break
+    logger.warning("riic: 多次尝试仍未确认进入副手简报(208)")
+    raise RecognizeError("进入副手简报(208)确认失败，回控制中枢重试后仍未成功")
 
 
 @edge(Scene.INFRA_MAIN, Scene.CTRLCENTER_ASSISTANT)
@@ -602,6 +624,10 @@ class SceneGraphSolver(BaseSolver):
                 and current not in self.waiting_scene
             ):
                 self._clue_access_record_exhausted = False
+            # unknown 计数改为“连续”计数：只要这一圈读到了非未知场景就归零，
+            # 使 209/208 与 -1 交替的瞬时抖动不会跨多次成功读取累加到退避阈值。
+            if current != Scene.UNKNOWN:
+                unknown_count = 0
             if current == Scene.CLUE_ACCESS_RECORD:
                 if access_record_dismissed:
                     self._clue_access_record_exhausted = True

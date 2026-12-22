@@ -263,3 +263,82 @@ def test_failed_recovery_frame_keeps_original_navigation_stack(navigation):
     assert solver.device.reconnect.call_count == 2
     recovery.csleep.assert_called_once_with(30)
     solver.sleep.assert_not_called()
+
+
+def test_alternating_unknown_flicker_resets_count_and_completes(navigation):
+    # 复现 209 与 -1 交替的瞬时抖动：每读到一个非未知场景都应把 unknown 计数归零，
+    # 使其永远停在“连续 1 次”而不累加到 try-back/abort。冷启动常落在好状态，
+    # 因此用注入的坏序列逼出该路径，而不是指望实机复现。
+    solver, state, _ = navigation
+    graph.DG.add_edge(
+        Scene.CTRLCENTER_ASSISTANT,
+        Scene.RIIC_REPORT,
+        transition=Mock(),
+        weight=1,
+    )
+    script = iter(
+        [
+            Scene.CTRLCENTER_ASSISTANT,
+            Scene.UNKNOWN,
+            Scene.CTRLCENTER_ASSISTANT,
+            Scene.UNKNOWN,
+            Scene.CTRLCENTER_ASSISTANT,
+            Scene.UNKNOWN,
+            Scene.CTRLCENTER_ASSISTANT,
+            Scene.UNKNOWN,
+            Scene.CTRLCENTER_ASSISTANT,
+            Scene.UNKNOWN,
+            Scene.RIIC_REPORT,
+        ]
+    )
+    solver.scene = lambda: next(script)
+    solver.back = Mock()
+
+    solver.scene_graph_navigation(Scene.RIIC_REPORT)
+
+    solver.back.assert_not_called()
+
+
+def _riic_stub_solver(monkeypatch, scene_after_tap):
+    solver = object.__new__(graph.SceneGraphSolver)
+    state = {"scene": Scene.CTRLCENTER_ASSISTANT, "taps": 0}
+    solver.scene = lambda: state["scene"]
+    solver.recog = SimpleNamespace(update=Mock())
+    solver.sleep = Mock()
+
+    def tap(*_a, **_k):
+        state["taps"] += 1
+        state["scene"] = scene_after_tap(state["taps"])
+
+    solver.tap_element = Mock(side_effect=tap)
+    solver.back = Mock(
+        side_effect=lambda *a, **k: state.update(scene=Scene.CTRLCENTER_ASSISTANT)
+    )
+    monkeypatch.setattr(graph, "logger", Mock())
+    return solver, state
+
+
+def test_riic_edge_confirms_report_after_retrying_from_central(monkeypatch):
+    # 首次点击误落到未知页，回到控制中枢后再点应确认进入副手简报(208)并正常返回。
+    def scene_after_tap(taps):
+        return Scene.RIIC_REPORT if taps >= 2 else Scene.UNKNOWN
+
+    solver, state = _riic_stub_solver(monkeypatch, scene_after_tap)
+
+    graph.riic(solver)
+
+    assert state["scene"] == Scene.RIIC_REPORT
+    assert solver.tap_element.call_count == 2
+    assert solver.back.call_count == 1
+
+
+def test_riic_edge_gives_up_after_bounded_retries(monkeypatch):
+    # 持续误命中：riic 只在有限的 3 次尝试内重试，随后抛错交回导航层做有界退避/重启，
+    # 既不把未知帧丢给导航层累加，也不会死循环。
+    solver, state = _riic_stub_solver(monkeypatch, lambda taps: Scene.UNKNOWN)
+
+    with pytest.raises(RecognizeError, match="副手简报"):
+        graph.riic(solver)
+
+    assert solver.tap_element.call_count == 3
+    assert solver.back.call_count == 2
