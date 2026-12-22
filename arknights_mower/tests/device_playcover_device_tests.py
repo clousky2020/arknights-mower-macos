@@ -795,6 +795,34 @@ class TestKeepawakeLifecycle:
         # 握手确实成功过：证明失败源于"连上无帧"，而非连不上。
         assert client.connects >= 1
 
+    def test_launch_silent_service_does_not_recurse(self, monkeypatch):
+        """持续"能连无帧"时，launch 靠自身超时收敛，不再旁路触发嵌套重启。"""
+        running = iter([True, False])
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._quit_game", MagicMock()
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._open_game", MagicMock()
+        )
+        monkeypatch.setattr(
+            "arknights_mower.utils.device.playcover.device._game_running",
+            lambda: next(running, False),
+        )
+        device, client = build_device()
+        device.launch_timeout = 0.05
+        device._connect_within = lambda timeout, **kwargs: False
+        restart = MagicMock()
+        monkeypatch.setattr(device, "_restart_silent_service", restart)
+
+        def silent_screencap():
+            raise PlayToolsError("读取超时，已收到 0 字节")
+
+        client.screencap = silent_screencap
+        with pytest.raises(DeviceUnavailable):
+            device.launch()
+        # launch 期间 _in_launch 抑制 capture_frame 的旁路自动重启：不得嵌套调用 _restart_silent_service
+        restart.assert_not_called()
+
     def test_launch_force_kills_a_game_that_ignores_the_quit(self, monkeypatch):
         """A stuck window never frees the port, so quit is not the last word."""
         force_quit = MagicMock(return_value=True)

@@ -130,6 +130,9 @@ class PlayCoverDevice:
         self._profiled_size: tuple[int, int] | None = None
         self._upscale_warned_for_size: tuple[int, int] | None = None
         self._closed = False
+        # 标记 launch() 正在自愈。其间 capture_frame 不再旁路触发 _restart_silent_service，
+        # 否则"重开循环验帧→静默→重开→又验帧"会层层套嵌成无界递归。
+        self._in_launch = False
         self.adb_bin = adb_bin
         self.launch_timeout = launch_timeout
         #: PlayTools has no adb behaviour to force.
@@ -370,6 +373,11 @@ class PlayCoverDevice:
 
     def _note_silent_service(self) -> None:
         """Restart a game whose service keeps accepting but never answers."""
+        # launch() 正在自愈：它自己会"重开 + 超时升级"处理无帧服务。此处若再触发
+        # _restart_silent_service（内部又调 launch），会在重开验帧循环里嵌套 launch，
+        # 对持续不出帧的僵尸形成无界递归。故让路给 launch。
+        if self._in_launch:
+            return
         count = _SILENT_FRAMES.get(self.address, 0) + 1
         if count < SERVICE_SILENCE_LIMIT:
             _SILENT_FRAMES[self.address] = count
@@ -384,8 +392,10 @@ class PlayCoverDevice:
     def _restart_silent_service(self) -> None:
         """Close the game behind a mute service and open it again.
 
-        ``launch`` cannot help here: the endpoint accepts connections, so it
-        would decide the service is alive and return. The process has to go.
+        Fallback for a service observed silent outside ``launch`` (e.g. a live
+        game whose render stalls mid-task). ``launch`` now verifies a frame
+        itself, so this path is suppressed while ``launch`` runs — guarded by the
+        ``_in_launch`` check in ``_note_silent_service`` — to avoid nesting launches.
         """
         self._client.close()
         _quit_game()
@@ -532,6 +542,15 @@ class PlayCoverDevice:
         if self._client.connected:
             self._hold_display()
             return
+        # 自愈期间置标记：capture_frame 不再旁路触发 _restart_silent_service→launch，
+        # 避免重开验帧循环里嵌套 launch 造成无界递归。finally 保证异常路径也复位。
+        self._in_launch = True
+        try:
+            self._launch_locked()
+        finally:
+            self._in_launch = False
+
+    def _launch_locked(self) -> None:
         # A running game is not necessarily a dead one: PlayTools only starts
         # listening once the game reaches its first frame, so a window that was
         # opened a moment ago still has nothing to connect to. Give it the same
