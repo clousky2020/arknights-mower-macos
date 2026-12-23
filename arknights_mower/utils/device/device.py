@@ -24,6 +24,7 @@ from arknights_mower.utils.device.adb_client.core import Client as ADBClient
 from arknights_mower.utils.device.adb_client.server import guard_adb
 from arknights_mower.utils.device.capture_time import CaptureRequest, with_capture_time
 from arknights_mower.utils.device.droidcast import DroidCastSession
+from arknights_mower.utils.device.game_exit import report_game_exit
 from arknights_mower.utils.device.io_budget import (
     budget_sleep,
     device_io_budget,
@@ -34,7 +35,12 @@ from arknights_mower.utils.device.maatouch import MaaTouch
 from arknights_mower.utils.device.manager_io import run_command
 from arknights_mower.utils.device.mumu12ipc.capture import MuMuCaptureSession
 from arknights_mower.utils.device.mumu12ipc.input import MuMuInputSession as MuMu12IPC
-from arknights_mower.utils.device.mumu_app import MuMuApp
+from arknights_mower.utils.device.mumu_app import (
+    MuMuApp,
+    can_restore_mumu_game,
+    mumu_restore_candidate,
+    read_mumu_window,
+)
 from arknights_mower.utils.device.mumu_popup import (
     MUMU_UI_DUMP_COMMAND,
     UI_DUMP_COMMAND,
@@ -79,6 +85,7 @@ class Device:
 
     # 类级默认：绕过 __init__ 构造的实例（如测试桩）视为"已探测且非 AVD"，不触发探针
     avd_mode = False
+    _last_game_focus = None
 
     class Control:
         """Android Device Control"""
@@ -576,6 +583,8 @@ class Device:
 
         if mode == "tap":
             focus = self.current_focus()
+            if focus.startswith(self.game_package + "/"):
+                return
             if is_mumu_launcher(focus):
                 if self.recover(lambda: self._prepare_mumu_tap_launch(focus)):
                     return
@@ -701,6 +710,7 @@ class Device:
         self._stop_game(self.run)
 
     def _stop_game(self, run):
+        self._last_game_focus = None
         if app := MuMuApp.selected(self.profile):
             app.stop(run)
         else:
@@ -722,10 +732,10 @@ class Device:
             self._stop_game(self.client.run)
 
     def return_home(self) -> None:
-        """exit the application"""
+        """按 Android Home 键返回设备桌面。"""
         if MuMuApp.selected(self.profile):
             return
-        logger.info("切回主界面")
+        logger.info("返回设备桌面")
         self.send_keyevent(3)
 
     def send_keyevent(self, keycode: int) -> None:
@@ -776,16 +786,17 @@ class Device:
         try:
             package = self.game_package
             output = self.run(f"ps -A | grep {package} | grep -v grep")
-            # 保留推送进程的前台恢复路径，单独残留的其他服务不能代表游戏仍在运行。
-            names = {package.encode(), f"{package}:pushcore".encode()}
+            # 主进程退出后，推送等辅助进程仍可能存活。
+            main_process = package.encode()
             return any(
-                line.split()[-1] in names
+                line.split()[-1] == main_process
                 for line in output.splitlines()
                 if line.strip()
             )
         except (MowerExit, DeviceRecoveryError):
             raise
         except Exception as e:
+            self._last_game_focus = None
             logger.debug(f"检查应用是否在后台运行时出错：{e}")
             return False
 
@@ -1005,7 +1016,9 @@ class Device:
                 "dumpsys window | grep -E "
                 "'Display: mDisplayId=|mCurrentFocus=|mTopFocusedDisplayId='"
             )
-        output = self.run(command).decode("utf8")
+        return self._window_focus(self.run(command).decode("utf8"))
+
+    def _window_focus(self, output: str) -> str:
         display = top = None
         windows = []
         for line in output.splitlines():
@@ -1760,6 +1773,37 @@ class Device:
     def _wait_window_focus(self, *, require_game: bool) -> str:
         deadline = time.monotonic() + 30
         target = "游戏窗口恢复前台" if require_game else "窗口获得焦点"
+        probe_mumu = (
+            not require_game
+            and self.profile.preset_id == "windows.mumu12"
+            and config.conf.tap_to_launch_game.mode == "adb"
+        )
+        checks = {}
+        previous = None
+
+        def can_restore(window):
+            nonlocal previous
+            game = f"{self.game_package}/{config.APP_ACTIVITY_NAME}"
+            candidate = mumu_restore_candidate(window, game)
+            changed = previous != candidate
+            previous = candidate
+            count = checks.get(candidate, 0)
+            # 弹窗消失后可重新核对原窗口。每种组合在等待期间最多查两次。
+            if count >= 2 or (count and (not changed or candidate is None)):
+                return False
+            checks[candidate] = count + 1
+            if candidate is not None:
+                focused, fullscreen = candidate
+                logger.debug(
+                    "MuMu 单屏无焦点：mFocusedApp=%s，全屏窗口=%s",
+                    focused or "null",
+                    fullscreen or "未报告",
+                )
+                if can_restore_mumu_game(self.run, game, candidate=candidate):
+                    logger.info("MuMu 窗口持续无焦点，尝试通过 ADB 恢复游戏前台")
+                    return True
+            logger.warning("MuMu 窗口持续无焦点，无法确认前台应用，继续等待窗口恢复")
+            return False
 
         def remaining():
             csleep(0)
@@ -1771,7 +1815,13 @@ class Device:
         try:
             with device_io_budget(remaining):
                 while True:
-                    focus = self.current_focus()
+                    if probe_mumu and remaining() <= 15:
+                        window = read_mumu_window(self.run)
+                        focus = self._window_focus(window)
+                        if not focus and can_restore(window):
+                            return ""
+                    else:
+                        focus = self.current_focus()
                     if focus and (
                         not require_game or focus.startswith(self.game_package + "/")
                     ):
@@ -1831,15 +1881,33 @@ class Device:
             # 前台判定：package 前缀匹配（游戏包下任何界面都算前台，免疫新 activity）
             if focus.startswith(self.game_package + "/"):
                 return update
-            if self.is_app_running_in_background():
-                logger.info("游戏不在前台，正在把游戏调到前台...")
+            running = self.is_app_running_in_background()
+            previous = self._last_game_focus
+            if not running and previous is not None:
+                self._last_game_focus = None
+                client, package, seen_at = previous
+                if client is self.client and package == self.game_package:
+                    report_game_exit(client, package, seen_at)
+            if not focus:
+                # 查询进程期间，游戏可能自行恢复，也可能有弹窗或其他显示屏置顶。
+                game = f"{self.game_package}/{config.APP_ACTIVITY_NAME}"
+                if not can_restore_mumu_game(self.run, game):
+                    if self.current_focus().startswith(self.game_package + "/"):
+                        return True
+                    raise DeviceRecoveryError("MuMu 前台信息已变化，取消本次游戏启动")
+            if running:
+                if focus:
+                    logger.info("游戏不在前台，正在把游戏调到前台...")
                 self.bring_to_foreground()
             else:
                 self.launch()
             self._wait_window_focus(require_game=True)
             return True
 
-        return self.recover(check)
+        changed = self.recover(check)
+        if not MuMuApp.selected(self.profile):
+            self._last_game_focus = (self.client, self.game_package, time.monotonic())
+        return changed
 
     def check_resolution(self) -> bool:
         """检查分辨率"""
