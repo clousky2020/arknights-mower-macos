@@ -403,14 +403,24 @@ class CocoaWindow:
 
     def _native_will_close(self, _notification):
         # This notification runs on the GUI thread before pywebview stops it.
-        self.dispose()
-        appkit, _, _, _ = self._dependencies
-        # NSApplication.stop_ needs another native event when close originated
-        # from a bridge or supervisor callback rather than a mouse event.
-        event = appkit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
-            appkit.NSApplicationDefined, (0, 0), 0, 0, 0, None, 0, 0, 0
-        )
-        appkit.NSApplication.sharedApplication().postEvent_atStart_(event, False)
+        # The block is invoked synchronously by AppKit, so an escaping Python
+        # exception would be marshalled by PyObjC into an Objective-C exception
+        # with no native handler and abort the process. Guard it like the sibling
+        # input/state callbacks, and return early once disposed because the
+        # concurrent events.closed teardown can retire this adapter first.
+        if self._disposed:
+            return
+        try:
+            self.dispose()
+            appkit, _, _, _ = self._dependencies
+            # NSApplication.stop_ needs another native event when close originated
+            # from a bridge or supervisor callback rather than a mouse event.
+            event = appkit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+                appkit.NSApplicationDefined, (0, 0), 0, 0, 0, None, 0, 0, 0
+            )
+            appkit.NSApplication.sharedApplication().postEvent_atStart_(event, False)
+        except Exception:
+            logger.exception("Cocoa window close could not be finalized")
 
     def dispose(self):
         self._disposed = True

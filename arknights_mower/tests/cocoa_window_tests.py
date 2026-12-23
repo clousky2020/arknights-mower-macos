@@ -544,6 +544,35 @@ class CocoaWindowTests(unittest.TestCase):
         self.assertEqual(self.removed_monitors, self.monitors)
         self.callback.assert_called_once_with()
 
+    def test_will_close_swallows_native_post_failure_without_escaping(self):
+        # An exception escaping the will-close block is converted by PyObjC into an
+        # uncaught Objective-C exception and aborts the GUI process; it must be
+        # contained here and only logged, while the partial teardown still releases
+        # the input listeners acquired before the failure.
+        self.adapter.install()
+        self.appkit.NSApplication.sharedApplication = Mock(
+            side_effect=RuntimeError("post failed")
+        )
+        with patch.object(cocoa_window.logger, "exception") as log:
+            self.emit("will_close")
+        log.assert_called_once()
+        self.assertEqual(self.removed_monitors, self.monitors)
+        self.assertEqual(self.removed_observers, list(reversed(self.observers)))
+
+    def test_second_will_close_after_disposal_is_a_no_op(self):
+        # The concurrent events.closed teardown may dispose the adapter first; a
+        # later will-close notification must not re-enter and post a second event.
+        self.adapter.install()
+        self.emit("will_close")
+        application = self.appkit.NSApplication.sharedApplication()
+        event_builder = self.appkit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_
+        event = event_builder.return_value
+        application.postEvent_atStart_.assert_called_once_with(event, False)
+        event_builder.reset_mock()
+        self.emit("will_close")
+        event_builder.assert_not_called()
+        application.postEvent_atStart_.assert_called_once_with(event, False)
+
 
 if __name__ == "__main__":
     unittest.main()
