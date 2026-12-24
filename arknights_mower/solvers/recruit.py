@@ -19,7 +19,7 @@ from arknights_mower.utils.device.device import Device
 from arknights_mower.utils.email import recruit_rarity, recruit_template, send_message
 from arknights_mower.utils.graph import SceneGraphSolver
 from arknights_mower.utils.image import cmatch, cropimg, loadres, thres2
-from arknights_mower.utils.log import log_parent_context, logger
+from arknights_mower.utils.log import log_parent_context, logger, save_screenshot_frame
 from arknights_mower.utils.mastery_recommendation import (
     get_cultivate_characters,
     get_cultivate_snapshot,
@@ -55,9 +55,11 @@ recruit_res_template, tag_template = _load_recruit_models()
 #: 重敲只会来回切换选中态、把时长显示带着循环，任务无限卡死。
 _TAG_STALL_TAPS = 5
 
-#: 时长读数连续与目标不符的拍数上限。正常设时长一两拍内收敛；超限说明读数或
-#: 滚轮反馈异常（如 iOS 字形导致误读），继续拨轮只会让时长来回循环。
-_TIME_STALL_TICKS = 8
+#: 时长读数连续与目标不符的拍数上限。正常设时长一两拍内收敛；超限说明读数或滚轮反馈
+#: 异常。实测 PlayCover 时长步进器存在整段"输入死窗口"（点已落在 ↑ 按钮、数值却跨十余拍
+#: 纹丝不动），此窗口内继续拨轮纯属空耗，只有重新进表单才恢复；故取较小上限尽快报错走
+#: 保留重试，下一轮从干净表单重来。
+_TIME_STALL_TICKS = 5
 
 
 @register_resource_reload
@@ -1027,6 +1029,13 @@ class RecruitSolver(SceneGraphSolver):
             recruit_time[1],
             extra={"archive_screenshots": True},
         )
+        # 取证：这条快速失败路径下，按小时滚动存储与错误归档常抓不到仍停在选标签
+        # 界面的当帧（等归档时 bot 已退回大厅）。直接存当前帧到专用子目录，供离线
+        # 用真实识别函数复算"滑条读数 vs 画面实际值"，区分控制未拨动与识别误读。
+        try:
+            save_screenshot_frame(self.recog.img, "recruit_stall")
+        except Exception:
+            logger.debug("公招时长卡死现场截图保存失败", exc_info=True)
         raise RecognizeError("公招时长调整无响应")
 
     def _time_by_templates(self, area, height: int | None, thres: int | None) -> int:

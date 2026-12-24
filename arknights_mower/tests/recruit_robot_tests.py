@@ -527,3 +527,27 @@ def test_nine_hour_recruitment_clears_minutes_before_setting_hours(robot_solver)
     assert solver.agent_choose[1]["choosed"] is True
     assert solver.tap_element.call_args_list[0].args == ("one_hour", 0.5, 0.8, 0.1)
     assert solver.tap_element.call_args.args == ("recruit/start_recruit",)
+
+
+def test_report_time_stall_saves_evidence_frame(robot_solver, monkeypatch):
+    # 卡死取证：抛错前把停在选标签界面的当帧存到 recruit_stall 子目录，供离线复算读数。
+    solver = _stall_solver(robot_solver)
+    calls = []
+    monkeypatch.setattr(
+        recruit, "save_screenshot_frame", lambda img, sub: calls.append(sub)
+    )
+    with pytest.raises(recruit.RecognizeError, match="公招时长调整无响应"):
+        solver._report_time_stall([2, 0], [9, 0])
+    assert calls == ["recruit_stall"]
+
+
+def test_report_time_stall_raises_even_if_screenshot_fails(robot_solver, monkeypatch):
+    # 存图只是取证，绝不能改变控制流：存图失败也要照常抛出 RecognizeError。
+    solver = _stall_solver(robot_solver)
+
+    def boom(img, sub):
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(recruit, "save_screenshot_frame", boom)
+    with pytest.raises(recruit.RecognizeError, match="公招时长调整无响应"):
+        solver._report_time_stall([2, 0], [9, 0])
