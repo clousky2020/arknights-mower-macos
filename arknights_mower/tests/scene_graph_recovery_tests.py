@@ -342,3 +342,41 @@ def test_riic_edge_gives_up_after_bounded_retries(monkeypatch):
 
     assert solver.tap_element.call_count == 3
     assert solver.back.call_count == 2
+
+
+def test_riic_edge_recovers_via_control_central_when_back_lands_on_overview(
+    monkeypatch,
+):
+    # 回归：真实返回路径里，从误落的设施详情页 back 只退到基建总览(201)，助理入口不在总览上、
+    # tap 静默失败；若只靠 back+助理入口会每圈抛错、累加成整晚重启（实测连续 415 次）。riic
+    # 必须再用 control_central 入口重进控制中枢(209)，才能确认进入副手简报(208)。
+    solver = object.__new__(graph.SceneGraphSolver)
+    state = {"scene": Scene.CTRLCENTER_ASSISTANT}
+    solver.scene = lambda: state["scene"]
+    solver.recog = SimpleNamespace(update=Mock())
+    solver.sleep = Mock()
+    calls = []
+
+    def tap_element(name, *_a, **_k):
+        calls.append(name)
+        if (
+            name == "control_central_assistants"
+            and state["scene"] == Scene.CTRLCENTER_ASSISTANT
+        ):
+            # 助理入口存在才会跳转：首次误落相邻设施详情(-1)，重进 209 后再点才进简报
+            entered = calls.count("control_central_assistants")
+            state["scene"] = Scene.UNKNOWN if entered == 1 else Scene.RIIC_REPORT
+        elif name == "control_central" and state["scene"] != Scene.CTRLCENTER_ASSISTANT:
+            state["scene"] = Scene.CTRLCENTER_ASSISTANT
+
+    solver.tap_element = Mock(side_effect=tap_element)
+    # back 从设施详情页退到基建总览(201)，而非控制中枢
+    solver.back = Mock(
+        side_effect=lambda *_a, **_k: state.update(scene=Scene.INFRA_MAIN)
+    )
+    monkeypatch.setattr(graph, "logger", Mock())
+
+    graph.riic(solver)
+
+    assert state["scene"] == Scene.RIIC_REPORT
+    assert "control_central" in calls  # 走了重进控制中枢的恢复路径

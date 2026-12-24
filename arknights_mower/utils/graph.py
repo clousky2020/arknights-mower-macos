@@ -520,14 +520,20 @@ def riic_back(solver: BaseSolver):
 def riic(solver: BaseSolver):
     # 副手简报(208)与控制中枢(209)各只靠单一小区域模板锚定，点 `control_central_assistants`
     # 可能误落在相邻设施详情页（实测 abort 截图即停在贸易站详情页）而读到 -1。这里做
-    # “确认进入”校验：点击后轮询是否真的到达 208；未到达则先退回控制中枢(209)重试。
-    # 多次仍失败时抛错，交回导航层走有界退避/重启，避免把瞬时误命中丢给导航层累加成 abort。
+    # “确认进入”校验：点击后轮询是否真的到达 208；未到达则回到控制中枢(209)重试。
+    # 起点校正要贴合真实返回路径：从设施详情 back 只会退到基建总览(201)而非 209，而助理入口
+    # 在总览上并不存在，`tap_element` 找不到元素会静默返回 False——旧实现直接退完再点助理，
+    # 于是永远停在总览、每圈抛错累加成 abort+整晚重启（实测连续 415 次）。退到总览后必须先用
+    # `control_central` 入口重进 209，再点助理。多次仍失败才抛错，交回导航层有界退避/重启。
     for _ in range(3):
         solver.recog.update()
-        # 起点校正：确认在控制中枢再点；若误落在设施页则先退回
+        # 起点校正：不在控制中枢就先退回，若退到总览则经 control_central 重进 209
         if solver.scene() != Scene.CTRLCENTER_ASSISTANT:
             solver.back()
             solver.recog.update()
+            if solver.scene() != Scene.CTRLCENTER_ASSISTANT:
+                solver.tap_element("control_central")
+                solver.recog.update()
         solver.tap_element("control_central_assistants")
         # 确认进入副手简报(208)：轮询给页面加载时间
         for _ in range(5):
