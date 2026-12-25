@@ -994,7 +994,6 @@ class Recognizer:
             "recruiting_instructions": (343, 179),
             "riic/exp": (1385, 239),
             "riic/manufacture": (1328, 126),
-            "riic/report_title": (1712, 25),
             "spent_credit": (332, 264),
             "shop_cart": (1252, 842),
             "shop_credit_2": (1657, 135),
@@ -1112,6 +1111,11 @@ class Recognizer:
             # 特征匹配漏检（每日信用不领）。钉到固定区域走 TM_CCOEFF_NORMED 相关系数，
             # 实机/副号相关度 0.96~0.99，稳定高于 0.9 阈值。
             "shop_collect": ((1400, 20), (1600, 95)),
+            # 副手简报标题横幅在右上角，位置/尺寸正确但 PlayCover 重采样让像素级 cmatch
+            # 判假、灰度 ssim 落在 0.884 卡在 0.9 阈值下（模板本身没问题），导致 208 识别不到、
+            # 信任轮换整晚重启。改走固定区域 TM_CCOEFF_NORMED 相关系数：实测 208 帧 0.944，
+            # 而 209/启动等对照页同区域相关度 ≤0.27，不会误命中。
+            "riic/report_title": ((1690, 15), (1900, 95)),
             "manufacture_product_cancel_confirm": ((500, 430), (1420, 540)),
             "manufacture_product_select": ((1150, 15), (1900, 110)),
             "manufacture_product_change_confirm": ((1190, 750), (1510, 840)),
