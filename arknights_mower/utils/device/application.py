@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
-from threading import Event, Lock, RLock
+from threading import Event, RLock
 from typing import TYPE_CHECKING, Generic, Literal, Protocol, TypeVar, cast
 
 import numpy as np
@@ -49,6 +49,7 @@ from arknights_mower.utils.device.screenshot_backend import (
 from arknights_mower.utils.device.session import (
     BUDGET_EXHAUSTED,
     DeviceSession,
+    FrameRecoveryEvidence,
     FrameRecoveryExhausted,
     ReadinessResult,
     SessionFailure,
@@ -397,7 +398,7 @@ class DeviceControl(Generic[D]):
         self._state: SessionState = "idle"
         self._close_result: DeviceResult[None] | None = None
         self._helper_cleanup_error: Exception | None = None
-        self._close_guard = Lock()
+        self._close_guard = RLock()
         self._closing_count = 0
         self._shutdown = Event()
         self._pending_close = Event()
@@ -1106,7 +1107,7 @@ class DeviceControl(Generic[D]):
         connection_retries: int,
         preparation_serial: str | None = None,
         recovering: bool = False,
-        previous_error: Exception | None = None,
+        previous_frame: FrameRecoveryEvidence | None = None,
         deadline: float | None = None,
     ) -> DeviceResult[D]:
         if (
@@ -1179,7 +1180,7 @@ class DeviceControl(Generic[D]):
                     if self._session is None:
                         self._preparation.begin(profile, preparation_serial)
             if self._session is not None:
-                observed = self._probe_capture_recovery(previous_error, deadline)
+                observed = self._probe_capture_recovery(previous_frame, deadline)
                 if recovering and isinstance(
                     self._restart_failure, CaptureUnresponsiveError
                 ):
@@ -1671,19 +1672,19 @@ class DeviceControl(Generic[D]):
             True, self._state, self.serial, value, readiness=self._readiness
         )
 
-    def _probe_capture_recovery(self, previous_error, deadline):
+    def _probe_capture_recovery(self, previous_frame, deadline):
         if (
-            not isinstance(previous_error, FrameRecoveryExhausted)
+            previous_frame is None
             or self._session.restart_state is not None
             or (
                 self._device is not None
-                and previous_error.observation.serial != self.serial
+                and previous_frame.observation.serial != self.serial
             )
             or (self._preparation and self._preparation.prepared_size)
         ):
             return None
         return self._session.probe_frame_recovery(
-            previous_error, deadline, self._prepare_target
+            previous_frame, deadline, self._prepare_target
         )
 
     def recover(self, *, frame_probe=None) -> DeviceResult[D]:
@@ -1741,12 +1742,19 @@ class DeviceControl(Generic[D]):
                         self._dispatch_pause = dispatch_pause
                 if not closed.ok:
                     return closed
-            previous_error, self._session_error = self._session_error, None
+            # 只保留下一轮需要的判断依据，避免新异常的回溯引用上一轮异常。
+            previous_frame = None
+            if isinstance(self._session_error, FrameRecoveryExhausted):
+                previous_frame = FrameRecoveryEvidence(
+                    self._session_error.observation, self._session_error.binding
+                )
+            adb_failed = getattr(self._session_error, "transport", None) == "adb"
+            self._session_error = None
             if self._device is None:
                 return self._start(
                     connection_retries=1,
                     recovering=True,
-                    previous_error=previous_error,
+                    previous_frame=previous_frame,
                     deadline=deadline,
                 )
             if self._session is None:
@@ -1808,7 +1816,7 @@ class DeviceControl(Generic[D]):
                     frame_probe = getattr(
                         self._session.adb, "standard_frame_size", None
                     )
-                observed = self._probe_capture_recovery(previous_error, deadline)
+                observed = self._probe_capture_recovery(previous_frame, deadline)
                 if observed is not None and observed.state != "ready":
                     return self._recover_unresponsive_instance(
                         deadline=deadline, frame_observation=observed
@@ -1853,7 +1861,7 @@ class DeviceControl(Generic[D]):
                         and not self._session.actions
                         and ready.serial == self.serial
                         and self._session.profile.touch_backend != "mumu_ipc"
-                        and getattr(previous_error, "transport", None) != "adb"
+                        and not adb_failed
                         and getattr(self._device, "client", self._device) is not None
                         and callable(getattr(self._device, "rebuild_input", None))
                     )
@@ -1989,6 +1997,8 @@ class DeviceControl(Generic[D]):
                 if isinstance(failure, CaptureUnresponsiveError):
                     self._restore_capture(profile, failure)
                 else:
+                    # 输入探测可能替换重启记录，避免新回溯引用上一次界面故障。
+                    del failure
                     self._bind_restarted_device(profile)
                     probe = getattr(self._device, "_probe_ui_responsive", None)
                     if not callable(probe):
@@ -2219,7 +2229,9 @@ class DeviceControl(Generic[D]):
             try:
                 interrupt()
             except Exception as exc:
-                self._interrupt_error = exc
+                with self._close_guard:
+                    if self._interrupted_device is device:
+                        self._interrupt_error = exc
                 logger.debug("中断设备 I/O 失败，继续清理自有资源", exc_info=True)
 
     def _close(self) -> DeviceResult[None]:
@@ -2237,8 +2249,10 @@ class DeviceControl(Generic[D]):
             self._pending_close.clear()
             return self._close_result
         self._serial = self.serial
-        device = self._cleanup_device or self._device
-        self._device = None
+        with self._close_guard:
+            device = self._cleanup_device or self._device
+            self._device = None
+            self._interrupted_device = None
         self._bound_adb_generation = None
         self._state = "closed"
         self._screenshot = None

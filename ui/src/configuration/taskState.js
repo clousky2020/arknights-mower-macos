@@ -338,9 +338,7 @@ export function taskSummary(config, id, now = new Date()) {
       return joinParts(
         config.clue_message_board_enable !== false ? '领取信息板信用' : '',
         config.leifeng_mode ? '雷锋模式' : '',
-        config.clue_gift_friends?.length
-          ? `指定赠送 ${config.clue_gift_friends.length} 人`
-          : ''
+        config.clue_gift_friends?.length ? `指定赠送 ${config.clue_gift_friends.length} 人` : ''
       )
     case 'shop': {
       // 阈值等于参考值时写出对应的基建，例如“二电 0.045”。
@@ -495,7 +493,7 @@ export function readinessIssues(config, context = {}) {
   return [
     {
       id: 'device',
-      text: '还没有选择模拟器或设备，任务暂时无法执行。',
+      text: '未选择模拟器或设备，无法执行任务。',
       action: { label: '连接设备', to: settingsAnchorLocation('device', 'target') }
     }
   ]

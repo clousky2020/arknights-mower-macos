@@ -339,12 +339,12 @@ def process_identity(pid):
     return {"process_created_at": created_at}
 
 
-def _windows_process_name(pid):
-    """Read the registered PID's image name even without access to its handle."""
+if sys.platform == "win32":
     import ctypes
     from ctypes import wintypes
 
-    class ProcessEntry(ctypes.Structure):
+    # ctypes caches pointer types, so all snapshots must share the entry type.
+    class _ProcessEntry(ctypes.Structure):
         _fields_ = [
             ("dwSize", wintypes.DWORD),
             ("cntUsage", wintypes.DWORD),
@@ -358,18 +358,21 @@ def _windows_process_name(pid):
             ("szExeFile", wintypes.WCHAR * 260),
         ]
 
+
+def _windows_process_name(pid):
+    """Read the registered PID's image name even without access to its handle."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     for read_entry in (kernel.Process32FirstW, kernel.Process32NextW):
-        read_entry.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+        read_entry.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ProcessEntry)]
         read_entry.restype = wintypes.BOOL
     kernel.CloseHandle.argtypes = [wintypes.HANDLE]
     snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
     if snapshot == ctypes.c_void_p(-1).value:
         return None
     try:
-        entry = ProcessEntry(dwSize=ctypes.sizeof(ProcessEntry))
+        entry = _ProcessEntry(dwSize=ctypes.sizeof(_ProcessEntry))
         present = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
         while present:
             if entry.th32ProcessID == pid:
@@ -814,14 +817,21 @@ class RuntimeRegistration:
             else "",
         }
         self.record.update(process_identity(self.record["pid"]))
-        self.publish()
-        atexit.register(self.close)
         self.thread = threading.Thread(target=self._heartbeat, daemon=True)
-        self.thread.start()
-        if maintenance:
-            threading.Thread(
-                target=self._retry_backups, name="mower-backup-cleanup", daemon=True
-            ).start()
+        self.publish()
+        atexit.register(self._close)
+        try:
+            self.thread.start()
+            if maintenance:
+                threading.Thread(
+                    target=self._retry_backups, name="mower-backup-cleanup", daemon=True
+                ).start()
+        except BaseException as exc:
+            try:
+                self.close()
+            except Exception as cleanup:
+                exc.add_note(f"实例登记清理失败，退出时重试：{cleanup}")
+            raise
 
     def _retry_backups(self):
         # A copied stdlib runtime has no application backup-cleanup service.
@@ -939,6 +949,11 @@ class RuntimeRegistration:
         return actions
 
     def close(self):
+        # 关闭失败时保留退出清理机会，退出回调本身不修改回调列表。
+        self._close()
+        atexit.unregister(self._close)
+
+    def _close(self):
         from shutil import rmtree
 
         self.closed.set()
@@ -950,7 +965,8 @@ class RuntimeRegistration:
             rmtree(self.directory / "commands" / self.id, ignore_errors=True)
         finally:
             self._publication_lock.release()
-        self.thread.join(timeout=3)
+        if self.thread.ident is not None:
+            self.thread.join(timeout=3)
 
 
 def hide_macos_dock_icon():

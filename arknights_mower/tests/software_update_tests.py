@@ -1610,7 +1610,9 @@ class WorkerTests(unittest.TestCase):
             patch.dict(os.environ, process.call_args.kwargs["env"]),
             patch.object(runtime, "state_dir", return_value=self.state),
         ):
-            restarted = runtime.RuntimeRegistration("instance", name="test")
+            restarted = runtime.RuntimeRegistration(
+                "instance", name="test", maintenance=False
+            )
             try:
                 self.assertEqual(runtime.managed_instances(), [restarted.record])
             finally:
@@ -1806,8 +1808,9 @@ class WorkerTests(unittest.TestCase):
             ["/usr/bin/codesign", "--force", "--deep", "--sign", "-", str(content)],
             check=True,
             capture_output=True,
+            timeout=60,
         )
-        package = self.work / "fixture.dmg"
+        image = self.work / "created.dmg"
         subprocess.run(
             [
                 "/usr/bin/hdiutil",
@@ -1816,12 +1819,15 @@ class WorkerTests(unittest.TestCase):
                 str(content.parent),
                 "-format",
                 "UDZO",
-                str(package),
+                str(image),
             ],
             check=True,
             stdout=subprocess.DEVNULL,
             timeout=60,
         )
+        # 创建镜像后文件锁可能尚未释放，模拟上传时将内容复制到独立文件。
+        package = self.work / "fixture.dmg"
+        shutil.copyfile(image, package)
         root = self.root / "mower.app"
         root.mkdir()
         (root / "old-version").write_text("original")
@@ -1834,6 +1840,7 @@ class WorkerTests(unittest.TestCase):
         )
         worker = self.worker()
         worker.prepare_package()
+        self.assertFalse((self.work / "mount").is_mount())
         worker.install_package()
         self.assertTrue((root / "Contents/MacOS/_internal").is_symlink())
         self.assertFalse((root / "old-version").exists())
