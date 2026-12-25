@@ -1116,6 +1116,11 @@ class Recognizer:
             # 信任轮换整晚重启。改走固定区域 TM_CCOEFF_NORMED 相关系数：实测 208 帧 0.944，
             # 而 209/启动等对照页同区域相关度 ≤0.27，不会误命中。
             "riic/report_title": ((1690, 15), (1900, 95)),
+            # 公招时长滑条是整条带刻度的长图，走默认特征匹配在 PlayCover 重采样帧上不稳：
+            # 时而匹配不到（choose_time 的 tap_element 静默 no-op）、时而整体左移数百像素
+            # （点到滑条外），时长拨不动、连拨超时。钉到固定区域相关系数：实测 best 0.995
+            # 稳定命中 (562,182)，让每次 ↑/↓ 都落在箭头同一位置。
+            "one_hour": ((540, 160), (1280, 500)),
             "manufacture_product_cancel_confirm": ((500, 430), (1420, 540)),
             "manufacture_product_select": ((1150, 15), (1900, 110)),
             "manufacture_product_change_confirm": ((1190, 750), (1510, 840)),
